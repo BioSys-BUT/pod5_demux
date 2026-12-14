@@ -25,16 +25,14 @@ A tool for demultiplexing raw nanopore signals from POD5 files based on classifi
 
 The tool creates a set of output POD5 files, where each file (or folder) contains only the reads corresponding to a single sample (barcode).
 
-Processing runs in parallel on multiple CPU cores using a **split–merge** strategy:
-1. Each POD5 file is split into temporary parts by barcode.
-2. The parts are merged into the final output files.
+Workers process input POD5 files in parallel. In `folder` mode they write the final files directly. In `single_file` mode the tool merges temporary parts for each barcode using the POD5 Python API.
 
 ---
 
 ## Requirements
 
-- Python >= 3.8
-- Operating System: **Linux** (recommended), Windows (with limitations — see [Limitations](#limitations))
+- Python >= 3.9
+- Linux or macOS. On Windows, run the tool inside WSL.
 
 Dependencies are installed automatically during package installation:
 
@@ -53,7 +51,7 @@ Dependencies are installed automatically during package installation:
 
 ```bash
 # 1. Clone or extract the source code into a directory
-cd pod5-demux
+cd pod5_demux
 
 # 2. Install the package (including dependencies)
 pip install .
@@ -92,6 +90,7 @@ pod5_demux -s <path_to_map> -p <path_to_pod5> -o <output_directory> [options]
 | `--mode` | `-m` | Output mode: `folder` or `single_file` | `folder` |
 | `--threads` | `-t` | Number of CPU threads | `8` |
 | `--overwrite` | — | Overwrite the output directory if it already exists | `False` |
+| `--split-reads` / `--no-split-reads` | — | Split parent signals using BAM/SAM annotations | Enabled |
 
 ### Output Modes
 
@@ -105,8 +104,8 @@ output/
 ├── barcode02/
 │   └── run1.pod5
 └── unclassified/
-│   ├── run1.pod5
-│   └── unclassified.pod5
+    ├── run1.pod5
+    └── run2.pod5
 ```
 
 **`single_file`** — all reads belonging to a single barcode are merged into one file:
@@ -127,6 +126,14 @@ The tool determines the barcode for each read using the following priority order
 3. **`--bc` fallback** — if neither of the above yields a barcode (e.g. a plain FASTQ without annotations and with a non-standard filename), the value supplied via `--bc` is used as the barcode name for all reads in that file.
 
 The `--bc` parameter also acts as an **output filter**: when specified, only reads assigned to that barcode are written to the output - all others are skipped. This is useful for quickly extracting a single sample from a large dataset without demultiplexing everything.
+
+### Duplicate assignments and split reads
+
+The tool checks read IDs within each mapping file and across files before writing output. Identical assignments count once. The report lists the number of duplicate records ignored. Conflicting barcodes, parent IDs or signal coordinates stop the run with a nonzero exit code and a message showing the read ID and both assignments.
+
+By default, the tool uses the BAM/SAM `pi` tag to find a parent signal. It writes each mapped child under its own ID, starting at sample `sp + ts` and ending just before `sp + ns` relative to the parent. Missing `sp` and `ts` default to zero. Missing `ns` extends the slice to the end of the parent. Other metadata is inherited from the parent. Use `--no-split-reads` to match read IDs directly. FASTQ supports direct matching only.
+
+The processed count refers to input POD5 records. Per-barcode counts include individual output children. A missing parent signal prevents recovery of its children.
 
 ### Usage Examples
 
@@ -232,29 +239,29 @@ Example content of `demux_stats.txt`:
 **************************************************
  DEMULTIPLEXING SUMMARY
 **************************************************
-Input map:               example_data/map/
+Input map:               example_data/map/reads.bam
 Input POD5:              example_data/pod5
-Output directory:        pod5_demux_output
+Output directory:        example_data/test_output_bam
 Output mode:             folder
 CPU cores:               8
 --------------------------------------------------
 Reads loaded from map:   380
+Duplicate records ignored: 0
 Processed reads (POD5):  398
 Demultiplexed:           379 (95.2 %)
 Unclassified:            19 (4.8 %)
 Unique barcodes in map:  3
-Files created:           4
+Files created:           8
 --------------------------------------------------
-Map loading time:        0.10 s
-Split time:              0.26 s
-Merge time:              0.67 s
-Total processing time:   1.03 s
+Map loading time:        0.09 s
+Split time:              0.24 s
+Merge time:              0.00 s
+Total processing time:   0.34 s
 --------------------------------------------------
 Reads per barcode:
  barcode01:       127 (out of 127 from map -> 100.0 %)
  barcode02:       126 (out of 127 from map ->  99.2 %)
  barcode03:       126 (out of 126 from map -> 100.0 %)
- unclassified:    19
 ==================================================
 ```
 
@@ -312,7 +319,7 @@ After running, compare the read counts in the output `demux_stats.txt` with `exa
 
 ## Limitations
 
-- **Windows:** The `pysam` library is not available on Windows. The tool automatically detects this and switches to custom fallback parsers for both BAM and SAM (which are slower than pysam). The FASTQ format is fully supported on all platforms.
+- **Dependencies:** All input formats require `pysam`. For POD5 files containing the `DEVICE_DATA_ERROR` end reason, use a compatible reader such as `pod5` 0.3.49.
 - **Undemultiplexed reads:** Reads whose UUID is not found in the mapping file are placed into the `unclassified` group.
 - **Input format:** The tool automatically detects the format of the input mapping file. The input folder must contain files of only one format (BAM and FASTQ cannot be combined in the same folder).
 - **Output directory:** If the specified output directory already exists and is not empty, the tool will exit with an error. Use `--overwrite` to clear it automatically.

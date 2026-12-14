@@ -14,6 +14,9 @@ Demultiplexed:           379 (95.2 %)
 Unclassified:            19 (4.8 %)
 Unique barcodes in map:  3
 Files created:           8
+Total reads written:     398
+Mapping recovery:        99.7 %
+Input assignment:        95.2 %
 --------------------------------------------------
 Map loading time:        0.09 s
 Split time:              0.24 s

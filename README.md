@@ -233,6 +233,20 @@ Upon completion, the tool creates the following in the output directory:
   - per-barcode read counts with recovery rates
   - map loading, split, merge, and total processing times
 
+### Tab-separated reports
+
+Each successful run writes two summary tables with stable columns. All TSV files use UTF-8 and include headers. Percentages use a decimal point and omit the percent sign.
+
+- `demux_stats.tsv` contains one row per run. Input assignment counts assigned input records divided by processed POD5 records. Mapping recovery counts written assigned records divided by mapped read IDs. An input parent can yield multiple output children. Total written includes unclassified output.
+- `barcode_stats.tsv` contains one row per selected barcode, including barcodes with zero output. It lists mapped and written reads, child counts, missing children and recovery.
+
+The text report includes a splitting section only when the selected map contains subreads and splitting is enabled. Two additional tables are created as needed.
+
+- `subread_validation.tsv` contains one row per selected subread when splitting is enabled and at least one subread is mapped. Start and exclusive end are offsets in samples relative to the parent. The status is `valid`, `invalid_coordinates` or `missing_parent`. The table checks coordinate bounds and reports the calculated slice length. It does not change how signals are sliced. Unavailable values are blank.
+- `missing_parents.tsv` is created only when at least one selected parent is absent. It lists each affected child with its parent ID and barcode. A shared parent counts once in the run summary.
+
+With `--bc`, map and parent counts cover the selected barcode. Processed inputs and ignored mapping duplicates cover the full input. With `--no-split-reads`, the parent and child counters are zero. FASTQ also uses direct ID matching only.
+
 Example content of `demux_stats.txt`:
 
 ```
@@ -252,6 +266,9 @@ Demultiplexed:           379 (95.2 %)
 Unclassified:            19 (4.8 %)
 Unique barcodes in map:  3
 Files created:           8
+Total reads written:     398
+Mapping recovery:        99.7 %
+Input assignment:        95.2 %
 --------------------------------------------------
 Map loading time:        0.09 s
 Split time:              0.24 s

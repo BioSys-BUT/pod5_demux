@@ -13,6 +13,7 @@ from enum import Enum
 import typer
 
 from pod5_demux.utils import ensure_unique_dir
+from pod5_demux.stats import write_tables
 from pod5_demux.mapping import load_barcode_map_parallel
 from pod5_demux.pod5_core import split_one_pod5_by_barcode, merge_pod5_files, _init_worker
 
@@ -181,9 +182,6 @@ def run_demultiplexing(
     end_time = time.perf_counter()
 
     # REPORT
-    print("\n" + "=" * 50)
-    print(" PROCESSING COMPLETE ")
-    print("=" * 50)
     print(f"Total time:         {end_time - start_time:.2f} seconds")
     print(f"Split time:         {process_time - map_time:.2f} seconds")
     print(f"Merge time:         {end_time - process_time:.2f} seconds")
@@ -200,6 +198,18 @@ def run_demultiplexing(
     else:
         files_created = len(groups)
 
+    summary = write_tables(
+        Path(output_dir), results, parent_map, map_stats, bc_counts, known_bc,
+        duplicates, files_created, split_reads,
+    )
+    split_summary = (
+        f"Parent reads in map:     {summary['mapped_parents']}\n"
+        f"Parent reads found:      {summary['parents_found']}\n"
+        f"Parent reads missing:    {summary['parents_missing']}\n"
+        f"Subreads in map:         {summary['mapped_subreads']}\n"
+        f"Subreads written:        {summary['written_subreads']}\n"
+        f"Subreads missing parent: {summary['subreads_missing_parent']}\n"
+    )
     with open(os.path.join(output_dir, "demux_stats.txt"), "w") as stats_file:
         stats_file.write("*" * 50 + "\n")
         stats_file.write(" DEMULTIPLEXING SUMMARY\n")
@@ -235,6 +245,12 @@ def run_demultiplexing(
             stats_file.write(f"Unique barcodes in map:  {len(map_stats)}\n")
 
         stats_file.write(f"Files created:           {files_created}\n")
+        if summary["mapped_subreads"]:
+            stats_file.write(split_summary)
+            stats_file.write(f"Unsplit assigned reads:  {summary['written_unsplit_assigned']}\n")
+        stats_file.write(f"Total reads written:     {summary['total_written']}\n")
+        stats_file.write(f"Mapping recovery:        {summary['mapping_recovery_pct']:.1f} %\n")
+        stats_file.write(f"Input assignment:        {summary['input_assignment_pct']:.1f} %\n")
 
         stats_file.write("-" * 50 + "\n")
 
@@ -243,10 +259,11 @@ def run_demultiplexing(
         stats_file.write(f"Merge time:              {end_time - process_time:.2f} s\n")
         stats_file.write(f"Total processing time:   {end_time - start_time:.2f} s\n")
 
-        if bc_counts and not known_bc:
+        if not known_bc:
             stats_file.write("-" * 50 + "\n")
             stats_file.write("Reads per barcode:\n")
-            for bc, count in sorted(bc_counts.items()):
+            for bc in sorted(map_stats):
+                count = bc_counts.get(bc, 0)
                 if bc == "unclassified":
                     stats_file.write(f" {bc}:       {count}\n")
                     continue
@@ -259,6 +276,10 @@ def run_demultiplexing(
                     stats_file.write(f" {bc}:       {count} (not found in map - anomaly)\n")
 
         stats_file.write("=" * 50 + "\n")
+
+    if summary["mapped_subreads"]:
+        print(split_summary, end="")
+    print(f"Processing complete. Total reads written: {summary['total_written']}")
 
 
 @app.command()

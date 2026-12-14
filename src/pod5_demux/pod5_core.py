@@ -1,5 +1,6 @@
 # src/pod5_demux/pod5_core.py
 import os
+from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Optional, Tuple
@@ -39,6 +40,8 @@ def split_one_pod5_by_barcode(
 
     writers = {}
     stats = {"processed": 0, "unclassified": 0, "bc_counts": {}, "n_files": 0}
+    stats["parent_lengths"] = {}
+    stats["subreads"] = Counter()
 
     try:
         with pod5.Reader(pod5_file) as reader:
@@ -50,7 +53,6 @@ def split_one_pod5_by_barcode(
                 if split_reads and read_id in _PARENT_MAP:
                     subreads = _PARENT_MAP[read_id]
                     parent_signal = read_record.signal
-                    split_occurred = False
 
                     for sub in subreads:
                         child_bc = sub["barcode"]
@@ -86,9 +88,10 @@ def split_one_pod5_by_barcode(
 
                         writers[child_bc].add_read(child_read)
                         stats["bc_counts"][child_bc] = stats["bc_counts"].get(child_bc, 0) + 1
-                        split_occurred = True
+                        stats["subreads"][child_bc] += 1
+                        stats["parent_lengths"][read_id] = len(parent_signal)
 
-                    if not split_occurred:
+                    if read_id not in stats["parent_lengths"]:
                         stats["unclassified"] += 1
 
                 # 2. CASE: READ IS IN MAPPING (NOT A PARENT READ)

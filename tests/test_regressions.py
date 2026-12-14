@@ -1,9 +1,11 @@
+import csv
 import tempfile
 import unittest
 from pathlib import Path
 
 from pod5_demux.mapping import load_barcode_map_parallel
 from pod5_demux.pod5_core import merge_pod5_files
+from pod5_demux.stats import write_tables
 
 
 class RegressionTests(unittest.TestCase):
@@ -14,6 +16,38 @@ class RegressionTests(unittest.TestCase):
 
     def load(self):
         return load_barcode_map_parallel(str(self.root), None, 2)
+
+    def test_missing_parent_shared_by_two_barcodes(self):
+        parents = {"p": [{"child_id": "a", "barcode": "barcode01", "sp": 0, "ts": 0, "ns": 10},
+                         {"child_id": "b", "barcode": "barcode02", "sp": 10, "ts": 0, "ns": 10}]}
+        mapped = {"barcode01": 1, "barcode02": 1}
+        for target, expected in [(None, ["a", "b"]), ("barcode02", ["b"])]:
+            with self.subTest(target=target):
+                summary = write_tables(self.root, [], parents, mapped, {}, target, 0, 0, True)
+                self.assertEqual(summary["parents_missing"], 1)
+                self.assertEqual(summary["subreads_missing_parent"], len(expected))
+                self.assertEqual(summary["total_written"], 0)
+                with (self.root / "missing_parents.tsv").open() as stream:
+                    rows = csv.DictReader(stream, delimiter="\t")
+                    self.assertEqual([row["child_id"] for row in rows], expected)
+                with (self.root / "subread_validation.tsv").open() as stream:
+                    rows = list(csv.DictReader(stream, delimiter="\t"))
+                    self.assertEqual([r["status"] for r in rows], ["missing_parent"] * len(expected))
+
+    def test_optional_reports(self):
+        parents = {"p": [{"child_id": "a", "barcode": "barcode01", "sp": 2, "ts": 1, "ns": 8}]}
+        mapped = {"barcode01": 1, "barcode02": 1}
+        for enabled, target, groups in [(False, None, parents), (True, "barcode02", parents), (True, None, {})]:
+            write_tables(self.root, [], groups, mapped, {}, target, 0, 0, enabled)
+            self.assertEqual({p.name for p in self.root.iterdir()}, {"demux_stats.tsv", "barcode_stats.tsv"})
+        result = {"parent_lengths": {"p": 10}, "subreads": {"barcode01": 1},
+                  "processed": 1, "unclassified": 0}
+        write_tables(self.root, [result], parents, mapped, {"barcode01": 1}, None, 0, 1, True)
+        self.assertFalse((self.root / "missing_parents.tsv").exists())
+        with (self.root / "subread_validation.tsv").open() as stream:
+            row, = csv.DictReader(stream, delimiter="\t")
+            self.assertEqual((row["start_sample"], row["end_sample"], row["signal_samples"], row["status"]),
+                             ("3", "10", "7", "valid"))
 
     def test_fastq_duplicates(self):
         record = "@read1 barcode=barcode01\nAC\n+\nII\n"

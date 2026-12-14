@@ -1,6 +1,7 @@
 # src/pod5_demux/pod5_core.py
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Optional, Tuple
 import copy
 import uuid
@@ -8,8 +9,8 @@ import uuid
 import pod5
 
 # Barcode lookup table shared by workers (set once per worker process)
-_BC_MAP = None
-_PARENT_MAP = None
+_BC_MAP: dict = {}
+_PARENT_MAP: dict = {}
 
 def _init_worker(bc_map, parent_map=None):
     global _BC_MAP, _PARENT_MAP
@@ -37,7 +38,7 @@ def split_one_pod5_by_barcode(
     temp_dir = os.path.join(output_dir, "temp_parts")
 
     writers = {}
-    stats = {"processed": 0, "sorted": 0, "unclassified": 0, "bc_counts": {}, "n_files": 0}
+    stats = {"processed": 0, "unclassified": 0, "bc_counts": {}, "n_files": 0}
 
     try:
         with pod5.Reader(pod5_file) as reader:
@@ -46,7 +47,7 @@ def split_one_pod5_by_barcode(
                 read_id = str(read_record.read_id)
 
                 # 1. CASE: SPLIT PARENT READ INTO SUBREADS
-                if split_reads and _PARENT_MAP and read_id in _PARENT_MAP:
+                if split_reads and read_id in _PARENT_MAP:
                     subreads = _PARENT_MAP[read_id]
                     parent_signal = read_record.signal
                     split_occurred = False
@@ -84,14 +85,10 @@ def split_one_pod5_by_barcode(
                         child_read.signal = sliced_signal
 
                         writers[child_bc].add_read(child_read)
-                        stats["sorted"] += 1
-                        stats["subreads_created"] = stats.get("subreads_created", 0) + 1
                         stats["bc_counts"][child_bc] = stats["bc_counts"].get(child_bc, 0) + 1
                         split_occurred = True
 
-                    if split_occurred:
-                        stats["split_parents"] = stats.get("split_parents", 0) + 1
-                    elif known_bc:
+                    if not split_occurred:
                         stats["unclassified"] += 1
 
                 # 2. CASE: READ IS IN MAPPING (NOT A PARENT READ)
@@ -112,9 +109,7 @@ def split_one_pod5_by_barcode(
                         writers[bc_name] = pod5.Writer(out_path)
 
                     writers[bc_name].add_read(read_record.to_read())
-                    if bc_name != "unclassified":
-                        stats["sorted"] += 1
-                    else:
+                    if bc_name == "unclassified":
                         stats["unclassified"] += 1
                     stats["bc_counts"][bc_name] = stats["bc_counts"].get(bc_name, 0) + 1
 
@@ -146,17 +141,15 @@ def merge_pod5_files(args: Tuple[list, str]):
     Merges multiple temporary POD5 files into one final file using pod5 Python API.
     """
     input_files, output_file = args
-    if os.path.exists(output_file):
-        os.remove(output_file)
-    # Check that inputs exist
-    for file in input_files:
-        if not os.path.exists(file):
-            raise FileNotFoundError(f"POD5 file not found: {file}")
-    with pod5.Writer(output_file) as writer:
-        for file in input_files:
-            try:
-                with pod5.Reader(file) as reader:
-                    for read_rec in reader.reads():
-                        writer.add_read(read_rec.to_read())
-            except Exception as e:
-                print(f"[Error] Failed to read POD5 file {file}: {e}")
+    output_path = Path(output_file)
+    with TemporaryDirectory(dir=output_path.parent) as staging_dir:
+        staged_path = Path(staging_dir) / output_path.name
+        with pod5.Writer(str(staged_path)) as writer:
+            for file in input_files:
+                try:
+                    with pod5.Reader(file) as reader:
+                        for read_rec in reader.reads():
+                            writer.add_read(read_rec.to_read())
+                except Exception as e:
+                    raise RuntimeError(f"Failed to merge POD5 file {file}: {e}") from e
+        os.replace(staged_path, output_path)

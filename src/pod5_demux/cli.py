@@ -3,8 +3,10 @@ import os
 import glob
 import time
 import shutil
+from collections import Counter
 from functools import partial
 from multiprocessing import Pool
+from pathlib import Path
 from typing import Annotated, Optional
 from enum import Enum
 
@@ -50,12 +52,14 @@ def run_demultiplexing(
     """
     start_time = time.perf_counter()
     output_dir = os.path.abspath(output_dir)
-    try:
-        output_dir = ensure_unique_dir(output_dir, overwrite=overwrite)
-    except FileExistsError as e:
-        print(f"!!! {e}")
-        raise typer.Exit(code=1)
-    os.makedirs(output_dir, exist_ok=True)
+    if overwrite:
+        output_path = Path(output_dir)
+        resolved_output = output_path.resolve()
+        for source in (input_seq, input_pod5):
+            source_path = Path(os.path.abspath(source))
+            if source_path.is_relative_to(output_path) or source_path.resolve().is_relative_to(resolved_output):
+                print("!!! The output directory must not contain either input when using --overwrite.")
+                raise typer.Exit(code=1)
 
     print("*" * 50)
     print(" POD5 DEMULTIPLEXER - TESTING")
@@ -69,7 +73,7 @@ def run_demultiplexing(
 
     # LOAD MAP
     try:
-        bc_map, parent_map, _, map_stats = load_barcode_map_parallel(input_seq, output_mode, known_bc, n_cores, split_reads=split_reads)
+        bc_map, parent_map = load_barcode_map_parallel(input_seq, known_bc, n_cores, split_reads=split_reads)
     except ValueError as e:
         print(f"Critical error: {e}")
         raise typer.Exit(code=1)
@@ -77,26 +81,32 @@ def run_demultiplexing(
         print(f"Critical error loading mapping files: {e}")
         raise typer.Exit(code=1)
 
-    if not bc_map:
+    map_stats = Counter(bc_map.values())
+    map_stats.update(child["barcode"] for children in parent_map.values() for child in children)
+    if not map_stats:
         print("!!! Process terminated: No barcodes found in mapping files.")
         raise typer.Exit(code=1)
 
     # Validate --bc and keep only the target barcode
     if known_bc:
-        found_barcodes = set(bc_map.values())
-        if known_bc not in found_barcodes:
+        if known_bc not in map_stats:
             print(f"!!! Process terminated: Barcode '{known_bc}' was not found in the mapping files.")
-            print(f"    Available barcodes: {', '.join(sorted(found_barcodes))}")
+            print(f"    Available barcodes: {', '.join(sorted(map_stats))}")
             raise typer.Exit(code=1)
         bc_map = {rid: bc for rid, bc in bc_map.items() if bc == known_bc}
-        map_stats = {bc: cnt for bc, cnt in map_stats.items() if bc == known_bc}
+
+    mapped_reads = map_stats[known_bc] if known_bc else sum(map_stats.values())
 
     map_time = time.perf_counter()
-    print(f"-> Map loaded: {len(bc_map)} IDs (time: {map_time - start_time:.2f} s)")
+    print(f"-> Map loaded: {mapped_reads} IDs (time: {map_time - start_time:.2f} s)")
 
     # FIND POD5 FILES
     if os.path.isdir(input_pod5):
         pod5_files = glob.glob(os.path.join(input_pod5, "**", "*.pod5"), recursive=True)
+        output_path = Path(output_dir).resolve()
+        input_path = Path(input_pod5).resolve()
+        if output_path != input_path and output_path.is_relative_to(input_path):
+            pod5_files = [path for path in pod5_files if not Path(path).resolve().is_relative_to(output_path)]
     else:
         pod5_files = [input_pod5]
     if not pod5_files:
@@ -110,6 +120,13 @@ def run_demultiplexing(
         raise typer.Exit(code=1)
 
     # SPLIT PHASE
+    try:
+        output_dir = ensure_unique_dir(output_dir, overwrite=overwrite)
+        os.makedirs(output_dir, exist_ok=True)
+    except OSError as e:
+        print(f"!!! Cannot prepare output: {e}")
+        raise typer.Exit(code=1) from e
+
     temp_dir = os.path.join(output_dir, "temp_parts")
     if output_mode == OutputMode.single_file:
         os.makedirs(temp_dir, exist_ok=True)
@@ -139,16 +156,23 @@ def run_demultiplexing(
             groups.setdefault(f"{bc}.pod5", []).append(f)
 
         merge_args = []
+        single_parts = []
         for name, parts in groups.items():
             final_path = os.path.join(output_dir, name)
             if len(parts) > 1:
                 merge_args.append((parts, final_path))
             else:
-                shutil.move(parts[0], final_path)
+                single_parts.append((parts[0], final_path))
 
-        if merge_args:
-            with Pool(n_cores) as p:
-                p.map(merge_pod5_files, merge_args)
+        try:
+            if merge_args:
+                with Pool(n_cores) as p:
+                    p.map(merge_pod5_files, merge_args)
+            for part, final_path in single_parts:
+                shutil.move(part, final_path)
+        except Exception as e:
+            print(f"!!! Merge failed: {e}")
+            raise typer.Exit(code=1) from e
 
         shutil.rmtree(temp_dir, ignore_errors=True)
 
@@ -189,7 +213,7 @@ def run_demultiplexing(
 
         stats_file.write("-" * 50 + "\n")
 
-        stats_file.write(f"Reads loaded from map:   {len(bc_map)}\n")
+        stats_file.write(f"Reads loaded from map:   {mapped_reads}\n")
         stats_file.write(f"Processed reads (POD5):  {total_reads}\n")
 
         if total_reads > 0:
@@ -200,13 +224,12 @@ def run_demultiplexing(
 
         if known_bc:
             written = sum(bc_counts.values())
-            written_pct = (written / total_reads * 100) if total_reads else 0.0
-            stats_file.write(f"Written reads:           {written} ({written_pct:.1f} %)\n")
+            stats_file.write(f"Written reads:           {written}\n")
             stats_file.write(f"Skipped reads:           {unclassified_total}\n")
         else:
             stats_file.write(f"Demultiplexed:           {total_reads - unclassified_total} ({demux_pct:.1f} %)\n")
             stats_file.write(f"Unclassified:            {unclassified_total} ({unclass_pct:.1f} %)\n")
-            stats_file.write(f"Unique barcodes in map:  {len(set(bc_map.values()))}\n")
+            stats_file.write(f"Unique barcodes in map:  {len(map_stats)}\n")
 
         stats_file.write(f"Files created:           {files_created}\n")
 

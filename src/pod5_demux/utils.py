@@ -3,6 +3,8 @@ import os
 import shutil
 from typing import Tuple
 
+FASTQ_SUFFIXES = (".fastq", ".fastq.gz", ".fq", ".fq.gz")
+
 def ensure_unique_dir(path: str, overwrite: bool = False) -> str:
     """
     Checks whether the output directory is safe to use.
@@ -11,7 +13,7 @@ def ensure_unique_dir(path: str, overwrite: bool = False) -> str:
     - If it's not empty and overwrite=True, it wipes it clean.
     - If it's not empty and overwrite=False, raises FileExistsError.
     """
-    base = os.path.abspath(path.rstrip("/\\"))
+    base = os.path.abspath(path)
     
     if not os.path.exists(base):
         return base
@@ -22,8 +24,8 @@ def ensure_unique_dir(path: str, overwrite: bool = False) -> str:
 
     # Exists and is not empty
     # If overwrite is True, remove the existing directory and create a new one
-    if overwrite:
-        shutil.rmtree(base, ignore_errors=True)
+    if overwrite and os.path.isdir(base) and not os.path.islink(base):
+        shutil.rmtree(base)
         return base
     # If overwrite is False, raise an error
     raise FileExistsError(
@@ -55,7 +57,7 @@ def detect_format(input_path: str) -> Tuple[str, str]:
                     return "bam", "dir"
                 elif name_lower.endswith(".sam"): 
                     return "sam", "dir"
-                elif name_lower.endswith((".fastq", ".fastq.gz")): 
+                elif name_lower.endswith(FASTQ_SUFFIXES):
                     return "fastq", "dir"
                     
     elif os.path.isfile(input_path):
@@ -64,7 +66,7 @@ def detect_format(input_path: str) -> Tuple[str, str]:
             return "bam", "file"
         elif name_lower.endswith(".sam"): 
             return "sam", "file"
-        elif name_lower.endswith((".fastq", ".fastq.gz")): 
+        elif name_lower.endswith(FASTQ_SUFFIXES):
             return "fastq", "file"
             
     return "", ""

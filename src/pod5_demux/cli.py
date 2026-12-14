@@ -73,7 +73,9 @@ def run_demultiplexing(
 
     # LOAD MAP
     try:
-        bc_map, parent_map = load_barcode_map_parallel(input_seq, known_bc, n_cores, split_reads=split_reads)
+        bc_map, parent_map, duplicates = load_barcode_map_parallel(
+            input_seq, known_bc, n_cores, split_reads=split_reads
+        )
     except ValueError as e:
         print(f"Critical error: {e}")
         raise typer.Exit(code=1)
@@ -214,6 +216,7 @@ def run_demultiplexing(
         stats_file.write("-" * 50 + "\n")
 
         stats_file.write(f"Reads loaded from map:   {mapped_reads}\n")
+        stats_file.write(f"Duplicate records ignored: {duplicates}\n")
         stats_file.write(f"Processed reads (POD5):  {total_reads}\n")
 
         if total_reads > 0:

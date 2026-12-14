@@ -4,7 +4,7 @@ import re
 import gzip
 from pathlib import Path
 from multiprocessing import Pool
-from typing import Tuple, Dict, Optional
+from typing import Tuple, Dict, NamedTuple, Optional, Union
 import pysam
 
 
@@ -13,13 +13,36 @@ from pod5_demux.utils import FASTQ_SUFFIXES, detect_format
 
 BARCODE_RE = re.compile(r"(barcode\d+)")
 
+
+class Subread(NamedTuple):
+    barcode: str
+    parent_id: str
+    sp: int
+    ns: Optional[int]
+    ts: int
+
+
+Assignment = Union[str, Subread]
+
+
+def _add_assignment(mapping: Dict[str, Assignment], read_id: str, assignment: Assignment) -> int:
+    """Keep one assignment per ID and return the number of duplicates discarded."""
+    previous = mapping.get(read_id)
+    if previous is None:
+        mapping[read_id] = assignment
+        return 0
+    if previous != assignment:
+        raise ValueError(f"Conflicting assignments for read {read_id}: {previous} vs {assignment}")
+    return 1
+
+
 def parse_single_mapping_file(
     file_path: str,
     file_type: str,
     path_bc: Optional[str],
     known_bc: Optional[str],
     split_reads: bool = True,
-) -> Tuple[Dict, Dict]:
+) -> Tuple[Dict[str, Assignment], int]:
     """
     Parses a single sequence mapping file (BAM, SAM, or FASTQ) and extracts
     read-to-barcode mappings. 
@@ -32,7 +55,7 @@ def parse_single_mapping_file(
       3. Explicit user fallback (--bc / known_bc) — only when no tag was present
     """
     mapping = {}
-    parent_mapping = {}
+    duplicates = 0
 
     if file_type in ["sam", "bam"]:
         # Parse using pysam
@@ -73,19 +96,13 @@ def parse_single_mapping_file(
                             except KeyError:
                                 pi_tag = None
                         if pi_tag:
-                            # Sub-reads are grouped under their parent read ID in parent_mapping
                             sp = read.get_tag("sp") if read.has_tag("sp") else 0
                             ns = read.get_tag("ns") if read.has_tag("ns") else None
                             ts = read.get_tag("ts") if read.has_tag("ts") else 0
-                            parent_mapping.setdefault(pi_tag, []).append({
-                                "child_id": read_id,
-                                "barcode": found_bc,
-                                "sp": int(sp),
-                                "ns": int(ns) if ns is not None else None,
-                                "ts": int(ts),
-                            })
+                            assignment = Subread(found_bc, pi_tag, int(sp), int(ns) if ns is not None else None, int(ts))
                         else:
-                            mapping[read_id] = found_bc
+                            assignment = found_bc
+                        duplicates += _add_assignment(mapping, read_id, assignment)
 
         except Exception as e:
             print(f"[Error] Failed to read BAM/SAM with pysam {file_path}: {e}")
@@ -123,13 +140,13 @@ def parse_single_mapping_file(
                                     f"(split read). FASTQ format does not contain signal coordinates (sp/ns tags); "
                                     f"for physical POD5 splitting, please use BAM or SAM format."
                                 )
-                        mapping[record.id] = found_bc
+                        duplicates += _add_assignment(mapping, record.id, found_bc)
 
         except Exception as e:
             print(f"[Error] Failed to read FASTQ {file_path}: {e}")
             raise
 
-    return mapping, parent_mapping
+    return mapping, duplicates
 
 
 def _detect_bc_from_path(input_path: str) -> Optional[str]:
@@ -158,7 +175,7 @@ def load_barcode_map_parallel(
     known_bc: Optional[str],
     n_cores: int,
     split_reads: bool = True,
-) -> Tuple[Dict, Dict]:
+) -> Tuple[Dict, Dict, int]:
     """
     Locates mapping files in the input path and constructs a large
     lookup dictionary in parallel using multiple CPU cores.
@@ -196,28 +213,32 @@ def load_barcode_map_parallel(
 
     worker_args = [make_worker_args(f) for f in files]
 
-    barcode_map = {}
-    parent_map = {}
+    assignments = {}
     duplicates = 0
-    conflicts = 0
 
     with Pool(processes=n_cores) as pool:
         results = pool.starmap(parse_single_mapping_file, worker_args)
-        for m, pm in results:
-            for read_id, bc in m.items():
-                if read_id in barcode_map:
-                    duplicates += 1
-                    if barcode_map[read_id] != bc:
-                        conflicts += 1
-                else:
-                    barcode_map[read_id] = bc
-            for parent_id, sub_list in pm.items():
-                parent_map.setdefault(parent_id, []).extend(sub_list)
+        for records, file_duplicates in results:
+            duplicates += file_duplicates
+            for read_id, assignment in records.items():
+                duplicates += _add_assignment(assignments, read_id, assignment)
 
     if duplicates > 0:
-        if conflicts > 0:
-            print(f"[Warning] Found {duplicates} duplicate reads in mapping files ({conflicts} with conflicting barcodes)!")
-        else:
-            print(f"[Warning] Found {duplicates} duplicate reads in mapping files!")
+        print(f"[Warning] Ignored {duplicates} duplicate mapping records.")
 
-    return barcode_map, parent_map
+    # Group children only after checking their IDs across all input files.
+    parent_map = {}
+    child_ids = []
+    for read_id, assignment in assignments.items():
+        if isinstance(assignment, Subread):
+            child_ids.append(read_id)
+            parent_map.setdefault(assignment.parent_id, []).append({
+                "child_id": read_id,
+                "barcode": assignment.barcode,
+                "sp": assignment.sp,
+                "ns": assignment.ns,
+                "ts": assignment.ts,
+            })
+    for read_id in child_ids:
+        del assignments[read_id]
+    return assignments, parent_map, duplicates

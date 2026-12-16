@@ -38,7 +38,7 @@ Dependencies are installed automatically during package installation:
 
 | Package     | Purpose                                   |
 |-------------|-------------------------------------------|
-| `pod5`      | Reading and writing POD5 files            |
+| `pod5`      | Reading and writing POD5 files (>= 0.3.15 required for `DEVICE_DATA_ERROR`) |
 | `biopython` | Parsing FASTQ files                       |
 | `pysam`     | Reading BAM/SAM files (Linux/macOS only)  |
 | `typer`     | Command-line interface (CLI)              |
@@ -427,6 +427,6 @@ Expect eight POD5 files with 398 reads in total. Each of `barcode01`, `barcode02
 
 ## Limitations
 
-- **Dependencies:** All input formats require `pysam`. For POD5 files containing the `DEVICE_DATA_ERROR` end reason, use a compatible reader such as `pod5` 0.3.49.
+- **Dependencies:** All input formats require `pysam`.
 - **Undemultiplexed reads:** Reads whose UUID is not found in the mapping file are placed into the `unclassified` group.
 - **Output directory:** If the specified output directory already exists and is not empty, the tool will exit with an error. Use `--overwrite` to clear it automatically.

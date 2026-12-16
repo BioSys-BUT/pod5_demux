@@ -2,7 +2,12 @@ import csv
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from typer.testing import CliRunner
+
+from pod5_demux.cli import app
+from pod5_demux.utils import find_mapping_files
 from pod5_demux.mapping import load_barcode_map_parallel
 from pod5_demux.pod5_core import merge_pod5_files
 from pod5_demux.stats import write_tables
@@ -16,6 +21,37 @@ class RegressionTests(unittest.TestCase):
 
     def load(self):
         return load_barcode_map_parallel(str(self.root), None, 2)
+
+    def test_shared_directory_arguments(self):
+        runner = CliRunner()
+        path = str(self.root)
+        with patch("pod5_demux.cli.run_demultiplexing") as run:
+            result = runner.invoke(app, ["-sp", path, "--map-format", "BAM"])
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertEqual(run.call_args.args[:2], (path, path))
+            self.assertEqual(run.call_args.kwargs["map_format"], "bam")
+            run.reset_mock()
+            for args in [[], ["-s", path], ["-p", path], ["-sp", path, "-s", path],
+                         ["--shared", path, "-p", path]]:
+                self.assertNotEqual(runner.invoke(app, args).exit_code, 0)
+            run.assert_not_called()
+
+    def test_mixed_directory_requires_explicit_format(self):
+        nested = self.root / "nested"
+        nested.mkdir()
+        for file in (nested / "calls.FQ.GZ", self.root / "reads.fastq"):
+            file.touch()
+        path = str(self.root)
+        self.assertEqual(len(find_mapping_files(path)[1]), 2)
+        bam = nested / "calls.bam"
+        bam.touch()
+        with self.assertRaisesRegex(ValueError, "bam, fastq.*--map-format"):
+            find_mapping_files(path)
+        self.assertEqual(find_mapping_files(path, "bam"), ("bam", [str(bam)]))
+        with self.assertRaisesRegex(ValueError, "No sam"):
+            find_mapping_files(path, "sam")
+        with self.assertRaisesRegex(ValueError, "No fastq"):
+            find_mapping_files(str(bam), "fastq")
 
     def test_missing_parent_shared_by_two_barcodes(self):
         parents = {"p": [{"child_id": "a", "barcode": "barcode01", "sp": 0, "ts": 0, "ns": 10},
@@ -33,6 +69,20 @@ class RegressionTests(unittest.TestCase):
                 with (self.root / "subread_validation.tsv").open() as stream:
                     rows = list(csv.DictReader(stream, delimiter="\t"))
                     self.assertEqual([r["status"] for r in rows], ["missing_parent"] * len(expected))
+
+    def test_split_metrics_distinguish_disabled_from_zero(self):
+        children = {"mapped_subreads", "written_subreads", "subreads_missing_parent"}
+        parents = {"mapped_parents", "parents_found", "parents_missing"}
+        headers = {}
+        for enabled, expected in [(False, "NA"), (True, "0")]:
+            write_tables(self.root, [], {}, {"barcode01": 1}, {}, None, 0, 0, enabled)
+            for name, fields in [("demux_stats.tsv", children | parents), ("barcode_stats.tsv", children)]:
+                with (self.root / name).open() as stream:
+                    row, = csv.DictReader(stream, delimiter="\t")
+                self.assertEqual(headers.setdefault(name, list(row)), list(row))
+                for field in fields:
+                    self.assertEqual(row[field], expected)
+                self.assertNotIn("NA", [value for key, value in row.items() if key not in fields])
 
     def test_optional_reports(self):
         parents = {"p": [{"child_id": "a", "barcode": "barcode01", "sp": 2, "ts": 1, "ns": 8}]}

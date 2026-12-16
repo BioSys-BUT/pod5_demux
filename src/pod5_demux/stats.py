@@ -4,11 +4,20 @@ from collections import Counter
 from contextlib import ExitStack
 
 
-def _write_rows(path, rows):
+SPLIT_COLUMNS = {
+    "mapped_parents", "parents_found", "parents_missing",
+    "mapped_subreads", "written_subreads", "subreads_missing_parent",
+}
+
+
+def _write_rows(path, rows, split_reads):
     with path.open("w", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=rows[0].keys(), delimiter="\t", lineterminator="\n")
         writer.writeheader()
-        writer.writerows(rows)
+        # Keep numeric counts for the CLI and only mark unavailable fields on export.
+        unavailable = {} if split_reads else dict.fromkeys(SPLIT_COLUMNS.intersection(writer.fieldnames), "NA")
+        for row in rows:
+            writer.writerow({**row, **unavailable})
 
 
 def _open_table(stack, path, columns):
@@ -83,7 +92,7 @@ def write_tables(output, results, parent_map, map_stats, bc_counts, known_bc, du
             "subreads_missing_parent": missing_children[barcode],
             "recovery_pct": round(100 * count / map_stats[barcode], 3),
         })
-    _write_rows(output / "barcode_stats.tsv", rows)
+    _write_rows(output / "barcode_stats.tsv", rows, split_reads)
 
     processed = sum(r["processed"] for r in results)
     unmatched = sum(r["unclassified"] for r in results)
@@ -111,5 +120,5 @@ def write_tables(output, results, parent_map, map_stats, bc_counts, known_bc, du
         "input_assignment_pct": round(100 * (processed - unmatched) / processed, 3) if processed else 0,
         "pod5_files": files_created,
     }
-    _write_rows(output / "demux_stats.tsv", [summary])
+    _write_rows(output / "demux_stats.tsv", [summary], split_reads)
     return summary

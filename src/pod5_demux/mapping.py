@@ -1,5 +1,4 @@
 # src/pod5_demux/mapping.py
-import os
 import re
 import gzip
 from pathlib import Path
@@ -9,7 +8,7 @@ import pysam
 
 
 from Bio import SeqIO
-from pod5_demux.utils import FASTQ_SUFFIXES, detect_format
+from pod5_demux.utils import FASTQ_SUFFIXES, find_mapping_files
 
 BARCODE_RE = re.compile(r"(barcode\d+)")
 
@@ -175,6 +174,7 @@ def load_barcode_map_parallel(
     known_bc: Optional[str],
     n_cores: int,
     split_reads: bool = True,
+    map_format: Optional[str] = None,
 ) -> Tuple[Dict, Dict, int]:
     """
     Locates mapping files in the input path and constructs a large
@@ -187,21 +187,7 @@ def load_barcode_map_parallel(
       2. Barcode inferred from path (file or parent directory named barcodeXX)
       3. Explicit user fallback (--bc / known_bc) — only when no tag was present
     """
-    input_format, path_type = detect_format(input_path)
-
-    if not input_format:
-        raise ValueError(f"Cannot detect input format for {input_path}")
-
-    suffixes = FASTQ_SUFFIXES if input_format == "fastq" else (f".{input_format}",)
-    if path_type == "dir":
-        files = [
-            os.path.join(directory, name)
-            for directory, _, names in os.walk(input_path)
-            for name in names
-            if name.lower().endswith(suffixes)
-        ]
-    else:
-        files = [input_path]
+    input_format, files = find_mapping_files(input_path, map_format)
 
     print(f"-> Found {len(files)} mapping files ({input_format.upper()}). Loading in parallel...")
 

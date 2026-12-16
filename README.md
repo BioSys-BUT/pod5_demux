@@ -76,15 +76,35 @@ pod5_demux --help
 ### Basic Syntax
 
 ```bash
-pod5_demux -s <path_to_map> -p <path_to_pod5> -o <output_directory> [options]
+pod5_demux -s <map> -p <pod5> -o <output_directory> [options]
+pod5_demux -sp <shared_directory> -o <output_directory> [options]
 ```
+
+### Choosing inputs
+
+Use `-sp` (`--shared`) when one directory contains both the mapping files and the raw POD5 files. The two types can be in separate subdirectories. Use either `-sp` alone or the pair `-s` and `-p`. A shared path must be a directory.
+
+```bash
+# One mapping format anywhere under the run directory
+pod5_demux -sp /data/run42 -o /results/run42
+
+# The example directory contains BAM, SAM and FASTQ maps
+pod5_demux -sp example_data --map-format bam -o /tmp/example_bam
+
+# Choose all FASTQ files under a separate mapping directory
+pod5_demux -s example_data/map -p example_data/pod5 --map-format fastq -o /tmp/example_fastq
+```
+
+The program searches directories recursively. With one mapping format it loads every file of that format. The extensions `.fastq`, `.fq`, `.fastq.gz` and `.fq.gz` all count as FASTQ. A mixed directory requires `--map-format bam`, `--map-format sam` or `--map-format fastq`. To select just one mapping file, give its full path to `-s` and supply `-p` separately. If the choice is ambiguous or the requested format is absent, the command lists the available formats and exits before preparing the output directory.
 
 ### Parameters
 
 | Parameter | Alias | Description | Default |
 |---|---|---|---|
-| `--seq` | `-s` | Path to the mapping file or directory (BAM/SAM/FASTQ) | — (required) |
-| `--pod5` | `-p` | Path to the POD5 file or directory | — (required) |
+| `--seq` | `-s` | Path to the mapping file or directory (BAM/SAM/FASTQ) | Required unless using `-sp` |
+| `--pod5` | `-p` | Path to the POD5 file or directory | Required unless using `-sp` |
+| `--shared` | `-sp` | Common directory for mapping and POD5 files | Alternative to the `-s` and `-p` pair |
+| `--map-format` | — | Select `bam`, `sam` or `fastq` for `-s` or `-sp` | Automatic for a single format |
 | `--output` | `-o` | Output directory | `pod5_demux_output` |
 | `--bc` | `-b` | Filter output to a specific barcode; also used as fallback for unannotated files (see below) | — (optional) |
 | `--mode` | `-m` | Output mode: `folder` or `single_file` | `folder` |
@@ -94,7 +114,7 @@ pod5_demux -s <path_to_map> -p <path_to_pod5> -o <output_directory> [options]
 
 ### Output Modes
 
-**`folder`** (default) — preserves the original file structure, each barcode gets its own subfolder:
+**`folder`** (default) writes one file per barcode and source POD5 combination that has output reads. The source filename is preserved. Input POD5 filenames must be unique across subdirectories.
 
 ```
 output/
@@ -223,31 +243,79 @@ pod5_demux \
 
 ## Output Description
 
-Upon completion, the tool creates the following in the output directory:
+### What each file contains
 
-- **POD5 files** divided by barcode (structured according to the selected mode)
-- **`demux_stats.txt`** — a summary report containing:
-  - input paths and run parameters
-  - total number of processed reads
-  - number of demultiplexed and unclassified reads with percentages
-  - per-barcode read counts with recovery rates
-  - map loading, split, merge, and total processing times
+All reports are written at the top level of the output directory. Counts of files in the reports cover final POD5 files only. Each TSV has a UTF-8 header row and tab-separated fields. Percentages use a decimal point and omit the percent sign.
 
-### Tab-separated reports
+| Output | When created | Contents |
+|---|---|---|
+| POD5 files | For groups with output reads | Raw signal and metadata grouped by barcode as described in [Output Modes](#output-modes). With `--bc`, only matching reads are written. |
+| `demux_stats.txt` | Every successful run | Input and output paths, explicitly selected format, mode, worker count, optional barcode filter, counts, percentages and elapsed times in seconds. The subread section appears only for selected subreads. Filtered runs report written and skipped counts. |
+| `demux_stats.tsv` | Every successful run | One row for the run, including input, mapping and output counts. |
+| `barcode_stats.tsv` | Every successful run | One row per selected barcode, including barcodes with zero output. |
+| `subread_validation.tsv` | Splitting enabled and at least one selected subread in the map | One row per selected child, including children whose parent signal is absent. |
+| `missing_parents.tsv` | At least one selected parent is missing | One row per affected child. A shared parent can appear on multiple rows. |
 
-Each successful run writes two summary tables with stable columns. All TSV files use UTF-8 and include headers. Percentages use a decimal point and omit the percent sign.
+### Run summary (`demux_stats.tsv`)
 
-- `demux_stats.tsv` contains one row per run. Input assignment counts assigned input records divided by processed POD5 records. Mapping recovery counts written assigned records divided by mapped read IDs. An input parent can yield multiple output children. Total written includes unclassified output.
-- `barcode_stats.tsv` contains one row per selected barcode, including barcodes with zero output. It lists mapped and written reads, child counts, missing children and recovery.
+A mapped ID identifies a direct read or a child. A processed input is a record read from POD5. One parent can produce several output records. For example, five input records can yield six outputs if two parents produce three children in total and the other three records are copied.
 
-The text report includes a splitting section only when the selected map contains subreads and splitting is enabled. Two additional tables are created as needed.
+| Column | Meaning |
+|---|---|
+| `target_barcode` | Value of `--bc`, blank when all barcodes are included. |
+| `split_reads` | Whether the splitting option is enabled. FASTQ always uses direct ID matching. |
+| `mapped_reads` | Distinct assigned IDs in the selected map after duplicate removal and barcode filtering. |
+| `duplicates_ignored` | Extra identical mapping records removed across the entire input before barcode filtering. |
+| `processed_reads` | All input POD5 records examined, including skipped and unclassified reads. |
+| `assigned_inputs` | Input records assigned to a selected barcode. A parent contributing multiple selected children counts once. |
+| `unclassified_written` | Unmatched input records written to the unclassified group. Zero with a barcode filter. |
+| `skipped_inputs` | Input records skipped by the barcode filter, including unmatched reads. Zero without a filter. |
+| `mapped_parents` | Distinct parent IDs referenced by selected children. |
+| `parents_found` | Distinct mapped parents that supplied signal for a selected child. |
+| `parents_missing` | `mapped_parents - parents_found`. |
+| `mapped_subreads` | Selected child IDs in the mapping data. |
+| `subreads_missing_parent` | Selected children whose parent signal is unavailable. |
+| `written_subreads` | Child records written from parent signal slices. |
+| `written_unsplit_assigned` | Assigned records copied without splitting. |
+| `total_written` | Sum of written subreads, assigned unsplit reads and unclassified reads written. |
+| `mapping_recovery_pct` | 100 × (`written_unsplit_assigned` + `written_subreads`) / `mapped_reads`. |
+| `input_assignment_pct` | 100 × `assigned_inputs` / `processed_reads`, or zero for an empty POD5 input. |
+| `pod5_files` | Number of final POD5 files across all output groups. |
 
-- `subread_validation.tsv` contains one row per selected subread when splitting is enabled and at least one subread is mapped. Start and exclusive end are offsets in samples relative to the parent. The status is `valid`, `invalid_coordinates` or `missing_parent`. The table checks coordinate bounds and reports the calculated slice length. It does not change how signals are sliced. Unavailable values are blank.
-- `missing_parents.tsv` is created only when at least one selected parent is absent. It lists each affected child with its parent ID and barcode. A shared parent counts once in the run summary.
+Both summary tables keep the same columns across runs. With `--no-split-reads`, the literal value `NA` marks metrics that were not evaluated. With splitting enabled, a count of `0` means no matching records were found.
 
-With `--bc`, map and parent counts cover the selected barcode. Processed inputs and ignored mapping duplicates cover the full input. With `--no-split-reads`, the parent and child counters are zero. FASTQ also uses direct ID matching only.
+| Report | Columns set to `NA` when splitting is disabled |
+|---|---|
+| `demux_stats.tsv` | `mapped_parents`, `parents_found`, `parents_missing`, `mapped_subreads`, `written_subreads`, `subreads_missing_parent` |
+| `barcode_stats.tsv` | `mapped_subreads`, `written_subreads`, `subreads_missing_parent` |
 
-Example content of `demux_stats.txt`:
+With splitting disabled, all assigned reads are counted in `written_unsplit_assigned`. Totals and percentages remain numeric. Mapping recovery is then 100 × `written_unsplit_assigned` / `mapped_reads`.
+
+With `--bc`, only parents with at least one selected child count towards the parent totals. Input assignment can reach 100% while mapping recovery is lower if some mapped IDs have no corresponding signal.
+
+### Per-barcode counts (`barcode_stats.tsv`)
+
+`barcode` identifies the group. `mapped_reads` and `written_reads` count its assigned IDs and output records respectively, including children. `recovery_pct` is 100 × `written_reads` / `mapped_reads`. The columns `mapped_subreads`, `written_subreads` and `subreads_missing_parent` use the run definitions restricted to that barcode. The run summary reports unclassified output separately.
+
+### Subread reports
+
+Both optional tables use `parent_id` for the source POD5 UUID, `child_id` for the mapped child UUID and `barcode` for the child assignment. These three columns form the entire `missing_parents.tsv` table. Count distinct `parent_id` values to obtain the number of missing parents.
+
+The validation table adds the following fields. All coordinates are zero-based offsets in samples relative to the parent. Blank fields indicate unavailable values.
+
+| Column | Meaning |
+|---|---|
+| `parent_samples` | Length of the parent signal. |
+| `start_sample` | Requested inclusive start, `sp + ts`. Add the parent’s POD5 start sample to obtain the child’s absolute start. |
+| `end_sample` | Requested exclusive end, `sp + ns`, or the parent length when `ns` is absent. |
+| `signal_samples` | Calculated slice length using Python indexing rules, including clipping at the signal boundaries. |
+| `status` | `valid` if `sp` and `ts` are nonnegative and `start_sample < end_sample <= parent_samples`. Otherwise `invalid_coordinates` for an available parent, or `missing_parent` for an absent one. |
+
+Validation reports coordinate problems after slicing. It does not reject the slice or verify the stored signal independently.
+
+### Example text report
+
+The example BAM run produces this `demux_stats.txt`. Paths and timings vary by run.
 
 ```
 **************************************************
@@ -338,5 +406,4 @@ After running, compare the read counts in the output `demux_stats.txt` with `exa
 
 - **Dependencies:** All input formats require `pysam`. For POD5 files containing the `DEVICE_DATA_ERROR` end reason, use a compatible reader such as `pod5` 0.3.49.
 - **Undemultiplexed reads:** Reads whose UUID is not found in the mapping file are placed into the `unclassified` group.
-- **Input format:** The tool automatically detects the format of the input mapping file. The input folder must contain files of only one format (BAM and FASTQ cannot be combined in the same folder).
 - **Output directory:** If the specified output directory already exists and is not empty, the tool will exit with an error. Use `--overwrite` to clear it automatically.

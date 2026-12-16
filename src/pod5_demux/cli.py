@@ -31,6 +31,12 @@ app = typer.Typer(
 )
 
 
+class MapFormat(str, Enum):
+    bam = "bam"
+    sam = "sam"
+    fastq = "fastq"
+
+
 class OutputMode(str, Enum):
     """Allowed values for output_mode to ensure valid user input."""
     single_file = "single_file"
@@ -46,6 +52,7 @@ def run_demultiplexing(
     n_cores: int,
     overwrite: bool = False,
     split_reads: bool = True,
+    map_format: Optional[str] = None,
 ):
     """
     Orchestrates the workflow: build the barcode lookup table, split the POD5
@@ -75,7 +82,7 @@ def run_demultiplexing(
     # LOAD MAP
     try:
         bc_map, parent_map, duplicates = load_barcode_map_parallel(
-            input_seq, known_bc, n_cores, split_reads=split_reads
+            input_seq, known_bc, n_cores, split_reads=split_reads, map_format=map_format
         )
     except ValueError as e:
         print(f"Critical error: {e}")
@@ -216,6 +223,8 @@ def run_demultiplexing(
         stats_file.write("*" * 50 + "\n")
 
         stats_file.write(f"Input map:               {input_seq}\n")
+        if map_format:
+            stats_file.write(f"Selected map format:     {map_format}\n")
         stats_file.write(f"Input POD5:              {input_pod5}\n")
         stats_file.write(f"Output directory:        {output_dir}\n")
         stats_file.write(f"Output mode:             {output_mode.value}\n")
@@ -284,16 +293,16 @@ def run_demultiplexing(
 
 @app.command()
 def main(
-    seq: Annotated[str, typer.Option("-s", "--seq",
+    seq: Annotated[Optional[str], typer.Option("-s", "--seq",
                                      exists=True,
                                      resolve_path=True,
                                      readable=True,
-                                     help="Path to the mapping file or directory (BAM/SAM/FASTQ).")],
-    pod5_path: Annotated[str, typer.Option("-p", "--pod5",
+                                     help="Path to the mapping file or directory (BAM/SAM/FASTQ).")] = None,
+    pod5_path: Annotated[Optional[str], typer.Option("-p", "--pod5",
                                            exists=True,
                                            resolve_path=True,
                                            readable=True,
-                                           help="Path to the POD5 data.")],
+                                           help="Path to the POD5 data.")] = None,
     output: Annotated[str, typer.Option("-o", "--output",
                                         help="Output directory.")] = "pod5_demux_output",
     known_bc: Annotated[Optional[str], typer.Option("-b", "--bc",
@@ -305,9 +314,23 @@ def main(
     overwrite: Annotated[bool, typer.Option("--overwrite",
                                             help="Automatically delete and recreate the output directory if it already exists and is not empty.")] = False,
     split_reads: Annotated[bool, typer.Option("--split-reads/--no-split-reads",
-                                            help="Automatically detect and split concatenated parent reads from BAM/SAM into sub-reads.")] = True
+                                            help="Automatically detect and split concatenated parent reads from BAM/SAM into sub-reads.")] = True,
+    shared: Annotated[Optional[Path], typer.Option(
+        "-sp", "--shared", exists=True, file_okay=False, readable=True,
+        help="Search one directory recursively for both mapping and POD5 files.",
+    )] = None,
+    map_format: Annotated[Optional[MapFormat], typer.Option(
+        "--map-format", case_sensitive=False, help="Select one format for a mixed mapping directory.",
+    )] = None,
 ):
     """
-    Starts the demultiplexing process.
+    Provide both -s and -p, or use -sp for one shared directory.
     """
-    run_demultiplexing(seq, pod5_path, output, known_bc, mode, threads, overwrite, split_reads)
+    if shared is not None:
+        if seq is not None or pod5_path is not None:
+            raise typer.BadParameter("Use -sp alone or supply -s and -p together.")
+        seq = pod5_path = str(shared)
+    if not seq or not pod5_path:
+        raise typer.BadParameter("Provide both -s and -p, or one shared directory with -sp.")
+    run_demultiplexing(seq, pod5_path, output, known_bc, mode, threads, overwrite, split_reads,
+                       map_format=map_format.value if map_format else None)

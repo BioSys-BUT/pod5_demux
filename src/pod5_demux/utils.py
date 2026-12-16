@@ -1,7 +1,7 @@
 # src/pod5_demux/utils.py
 import os
 import shutil
-from typing import Tuple
+from typing import Optional, Tuple
 
 FASTQ_SUFFIXES = (".fastq", ".fastq.gz", ".fq", ".fq.gz")
 
@@ -33,40 +33,36 @@ def ensure_unique_dir(path: str, overwrite: bool = False) -> str:
         f"  Use --overwrite to clear it automatically, or choose a different --output path."
     )
 
-def detect_format(input_path: str) -> Tuple[str, str]:
-    """
-    Detects the format of the input data (BAM, SAM, FASTQ) 
-    and whether the path is a directory or a single file.
-    
-    Args:
-        input_path: Path to the input file or directory.
-        
-    Returns:
-        A tuple (format_type, path_type). 
-        Example: ('bam', 'dir') or ('fastq', 'file').
-        Returns ('', '') if the path is invalid or format is unknown.
-    """
-    if not os.path.exists(input_path):
-        return "", ""
-        
+
+def find_mapping_files(input_path: str, map_format: Optional[str] = None) -> Tuple[str, list[str]]:
+    """Collect all supported files in one pass and reject ambiguous input."""
     if os.path.isdir(input_path):
-        for _, _, files in os.walk(input_path):
-            for f_name in files:
-                name_lower = f_name.lower()
-                if name_lower.endswith(".bam"): 
-                    return "bam", "dir"
-                elif name_lower.endswith(".sam"): 
-                    return "sam", "dir"
-                elif name_lower.endswith(FASTQ_SUFFIXES):
-                    return "fastq", "dir"
-                    
-    elif os.path.isfile(input_path):
-        name_lower = input_path.lower()
-        if name_lower.endswith(".bam"): 
-            return "bam", "file"
-        elif name_lower.endswith(".sam"): 
-            return "sam", "file"
-        elif name_lower.endswith(FASTQ_SUFFIXES):
-            return "fastq", "file"
-            
-    return "", ""
+        paths = (os.path.join(root, name)
+                 for root, _, names in os.walk(input_path) for name in names)
+    else:
+        paths = [input_path] if os.path.isfile(input_path) else []
+
+    groups = {}
+    for path in paths:
+        name = path.lower()
+        if name.endswith(FASTQ_SUFFIXES):
+            fmt = "fastq"
+        elif name.endswith((".bam", ".sam")):
+            fmt = name[-3:]
+        else:
+            continue
+        groups.setdefault(fmt, []).append(path)
+
+    if not groups:
+        raise ValueError(f"Cannot detect input format for {input_path}")
+    available = ", ".join(sorted(groups))
+    if map_format is None:
+        if len(groups) > 1:
+            raise ValueError(
+                f"Multiple mapping formats found in {input_path} ({available}). "
+                f"Choose one with --map-format {{{available}}} or pass a single file with -s and POD5 data with -p."
+            )
+        map_format = next(iter(groups))
+    if map_format not in groups:
+        raise ValueError(f"No {map_format} mapping files in {input_path}. Available formats: {available}.")
+    return map_format, groups[map_format]

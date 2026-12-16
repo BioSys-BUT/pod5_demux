@@ -1,7 +1,8 @@
 # src/pod5_demux/utils.py
 import os
 import shutil
-from typing import Optional, Tuple
+from pathlib import Path
+from typing import Iterator, Optional, Tuple
 
 FASTQ_SUFFIXES = (".fastq", ".fastq.gz", ".fq", ".fq.gz")
 
@@ -34,11 +35,27 @@ def ensure_unique_dir(path: str, overwrite: bool = False) -> str:
     )
 
 
+def iter_input_files(input_path: str, output_dir: Optional[str] = None, *,
+                     include_hidden: bool = True) -> Iterator[str]:
+    """Prune prior results below the requested root, keeping explicit inputs usable."""
+    excluded = Path(output_dir).resolve() if output_dir else None
+    input_path = os.fspath(input_path)
+    for root, dirs, names in os.walk(input_path):
+        previous_output = "demux_stats.tsv" in names
+        if root != input_path and (previous_output or (excluded and Path(root).resolve() == excluded)):
+            dirs.clear()
+            continue
+        if not include_hidden:
+            dirs[:] = [name for name in dirs if not name.startswith(".")]
+        for name in names:
+            if include_hidden or not name.startswith("."):
+                yield os.path.join(root, name)
+
+
 def find_mapping_files(input_path: str, map_format: Optional[str] = None) -> Tuple[str, list[str]]:
     """Collect all supported files in one pass and reject ambiguous input."""
     if os.path.isdir(input_path):
-        paths = (os.path.join(root, name)
-                 for root, _, names in os.walk(input_path) for name in names)
+        paths = iter_input_files(input_path)
     else:
         paths = [input_path] if os.path.isfile(input_path) else []
 

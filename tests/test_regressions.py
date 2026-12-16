@@ -7,7 +7,7 @@ from unittest.mock import patch
 from typer.testing import CliRunner
 
 from pod5_demux.cli import app
-from pod5_demux.utils import find_mapping_files
+from pod5_demux.utils import find_mapping_files, iter_input_files
 from pod5_demux.mapping import load_barcode_map_parallel
 from pod5_demux.pod5_core import merge_pod5_files
 from pod5_demux.stats import write_tables
@@ -52,6 +52,22 @@ class RegressionTests(unittest.TestCase):
             find_mapping_files(path, "sam")
         with self.assertRaisesRegex(ValueError, "No fastq"):
             find_mapping_files(str(bam), "fastq")
+
+    def test_recursive_search_skips_previous_and_current_outputs(self):
+        source = self.root / "source"
+        previous = source / "old_run"
+        current = self.root / "current"
+        (previous / "barcode01").mkdir(parents=True)
+        current.mkdir()
+        (previous / "demux_stats.tsv").touch()
+        (previous / "calls.sam").touch()
+        (source / "calls.bam").touch()
+        for folder in (source, previous, previous / "barcode01", current):
+            (folder / "run.pod5").touch()
+        self.assertEqual(find_mapping_files(str(self.root)), ("bam", [str(source / "calls.bam")]))
+        files = list(iter_input_files(str(self.root), str(current)))
+        self.assertEqual([p for p in files if p.endswith(".pod5")], [str(source / "run.pod5")])
+        self.assertIn(str(previous / "run.pod5"), list(iter_input_files(str(previous))))
 
     def test_missing_parent_shared_by_two_barcodes(self):
         parents = {"p": [{"child_id": "a", "barcode": "barcode01", "sp": 0, "ts": 0, "ns": 10},

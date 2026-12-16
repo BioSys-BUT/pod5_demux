@@ -12,7 +12,7 @@ from enum import Enum
 
 import typer
 
-from pod5_demux.utils import ensure_unique_dir
+from pod5_demux.utils import ensure_unique_dir, iter_input_files
 from pod5_demux.stats import write_tables
 from pod5_demux.mapping import load_barcode_map_parallel
 from pod5_demux.pod5_core import split_one_pod5_by_barcode, merge_pod5_files, _init_worker
@@ -112,11 +112,10 @@ def run_demultiplexing(
 
     # FIND POD5 FILES
     if os.path.isdir(input_pod5):
-        pod5_files = glob.glob(os.path.join(input_pod5, "**", "*.pod5"), recursive=True)
-        output_path = Path(output_dir).resolve()
-        input_path = Path(input_pod5).resolve()
-        if output_path != input_path and output_path.is_relative_to(input_path):
-            pod5_files = [path for path in pod5_files if not Path(path).resolve().is_relative_to(output_path)]
+        pod5_files = [
+            path for path in iter_input_files(input_pod5, output_dir, include_hidden=False)
+            if path.endswith(".pod5")
+        ]
     else:
         pod5_files = [input_pod5]
     if not pod5_files:

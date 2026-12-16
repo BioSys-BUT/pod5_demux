@@ -97,6 +97,8 @@ pod5_demux -s example_data/map -p example_data/pod5 --map-format fastq -o /tmp/e
 
 The program searches directories recursively. With one mapping format it loads every file of that format. The extensions `.fastq`, `.fq`, `.fastq.gz` and `.fq.gz` all count as FASTQ. A mixed directory requires `--map-format bam`, `--map-format sam` or `--map-format fastq`. To select just one mapping file, give its full path to `-s` and supply `-p` separately. If the choice is ambiguous or the requested format is absent, the command lists the available formats and exits before preparing the output directory.
 
+When searching recursively, `-sp` and `-p` skip any subdirectory containing `demux_stats.tsv`, including all of its descendants. This also applies to map discovery with `-s`. The current output directory is excluded from POD5 discovery even before its report exists. To use previous results intentionally, point `-p` directly at a barcode directory or a POD5 file. The explicitly selected input root is always searched.
+
 ### Parameters
 
 | Parameter | Alias | Description | Default |
@@ -373,6 +375,18 @@ example_data/
 │       ├── barcode02/
 │       └── barcode03/
 └── expected_output/
+    ├── barcode01/
+    │   ├── run1.pod5
+    │   └── run2.pod5
+    ├── barcode02/
+    │   ├── run1.pod5
+    │   └── run2.pod5
+    ├── barcode03/
+    │   ├── run1.pod5
+    │   └── run2.pod5
+    ├── unclassified/
+    │   ├── run1.pod5
+    │   └── run2.pod5
     ├── demux_stats.txt
     ├── demux_stats.tsv
     └── barcode_stats.tsv
@@ -407,7 +421,7 @@ diff -u example_data/expected_output/demux_stats.tsv example_data/test_output_ba
 diff -u example_data/expected_output/barcode_stats.tsv example_data/test_output_bam/barcode_stats.tsv
 ```
 
-Expect eight POD5 files with 398 reads in total. Each of `barcode01`, `barcode02`, `barcode03` and `unclassified` contains `run1.pod5` and `run2.pod5`. The reference directory stores only the reports so that recursive input searches avoid duplicate POD5 files. These maps contain no split reads, so the two optional subread tables are absent.
+Expect eight POD5 files with 398 reads in total. Each of `barcode01`, `barcode02`, `barcode03` and `unclassified` contains `run1.pod5` and `run2.pod5`. The reference directory contains all eight POD5 files alongside the reports. Its `demux_stats.tsv` marker excludes this directory from recursive searches started at `example_data`. These maps contain no split reads, so the two optional subread tables are absent.
 
 ---
 

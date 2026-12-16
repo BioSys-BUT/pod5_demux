@@ -149,8 +149,16 @@ def run_demultiplexing(
         split_reads=split_reads,
     )
 
-    with Pool(n_cores, initializer=_init_worker, initargs=(bc_map, parent_map)) as p:
-        results = p.map(worker_pod5, pod5_files)
+    workers = min(n_cores, len(pod5_files))
+    if workers == 1:
+        _init_worker(bc_map, parent_map)
+        try:
+            results = list(map(worker_pod5, pod5_files))
+        finally:
+            _init_worker({})
+    else:
+        with Pool(workers, initializer=_init_worker, initargs=(bc_map, parent_map)) as p:
+            results = p.map(worker_pod5, pod5_files, chunksize=1)
 
     total_reads = sum(r["processed"] for r in results)
     process_time = time.perf_counter()
@@ -174,8 +182,11 @@ def run_demultiplexing(
                 single_parts.append((parts[0], final_path))
 
         try:
-            if merge_args:
-                with Pool(n_cores) as p:
+            if len(merge_args) == 1 or n_cores == 1:
+                for args in merge_args:
+                    merge_pod5_files(args)
+            elif merge_args:
+                with Pool(min(n_cores, len(merge_args))) as p:
                     p.map(merge_pod5_files, merge_args)
             for part, final_path in single_parts:
                 shutil.move(part, final_path)

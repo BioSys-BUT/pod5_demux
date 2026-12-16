@@ -1,13 +1,15 @@
 # src/pod5_demux/mapping.py
 import re
 import gzip
+from itertools import starmap
+from sys import intern
 from pathlib import Path
 from multiprocessing import Pool
 from typing import Tuple, Dict, NamedTuple, Optional, Union
 import pysam
 
 
-from Bio import SeqIO
+from Bio.SeqIO.QualityIO import FastqGeneralIterator
 from pod5_demux.utils import FASTQ_SUFFIXES, find_mapping_files
 
 BARCODE_RE = re.compile(r"(barcode\d+)")
@@ -66,19 +68,13 @@ def parse_single_mapping_file(
                     found_bc = None
                     tag_present = False
 
-                    try:
-                        bc_val = read.get_tag("BC")
+                    for tag in ("BC", "RG"):
+                        if not read.has_tag(tag):
+                            continue
                         tag_present = True
-                        match = BARCODE_RE.search(str(bc_val))
+                        match = BARCODE_RE.search(str(read.get_tag(tag)))
                         found_bc = match.group() if match else None
-                    except KeyError:
-                        try:
-                            rg = read.get_tag("RG")
-                            tag_present = True
-                            match = BARCODE_RE.search(str(rg))
-                            found_bc = match.group() if match else None
-                        except KeyError:
-                            pass
+                        break
 
                     if not found_bc:
                         found_bc = path_bc
@@ -86,14 +82,12 @@ def parse_single_mapping_file(
                         found_bc = known_bc
 
                     if found_bc:
+                        found_bc = intern(found_bc)
                         pi_tag = None
-                        if split_reads:
-                            try:
-                                pi_val = str(read.get_tag("pi"))
-                                if pi_val and pi_val != read_id:
-                                    pi_tag = pi_val
-                            except KeyError:
-                                pi_tag = None
+                        if split_reads and read.has_tag("pi"):
+                            pi_val = str(read.get_tag("pi"))
+                            if pi_val and pi_val != read_id:
+                                pi_tag = pi_val
                         if pi_tag:
                             sp = read.get_tag("sp") if read.has_tag("sp") else 0
                             ns = read.get_tag("ns") if read.has_tag("ns") else None
@@ -113,15 +107,18 @@ def parse_single_mapping_file(
         mode = "rt" if compressed else "r"
         try:
             with open_func(file_path, mode) as handle:
-                for record in SeqIO.parse(handle, "fastq"):
+                for description, _, quality in FastqGeneralIterator(handle):
+                    read_id = description.split(None, 1)[0]
+                    if not quality.isascii() or not quality.isprintable() or " " in quality:
+                        raise ValueError(f"Invalid FASTQ quality for read {read_id}")
                     found_bc = None
                     tag_present = False
 
                     # For FASTQ: check if header contains any barcode-like field.
                     # "barcode=unclassified" or similar counts as tag_present.
-                    if "barcode" in record.description.lower():
+                    if "barcode" in description.lower():
                         tag_present = True
-                        match = BARCODE_RE.search(record.description)
+                        match = BARCODE_RE.search(description)
                         found_bc = match.group() if match else None
 
                     if not found_bc:
@@ -130,22 +127,26 @@ def parse_single_mapping_file(
                         found_bc = known_bc
 
                     if found_bc:
-                        m_parent = re.search(r"parent_read_id=([^\s]+)", record.description)
+                        m_parent = re.search(r"parent_read_id=([^\s]+)", description)
                         if m_parent:
                             parent_id = m_parent.group(1)
-                            if parent_id != record.id:
+                            if parent_id != read_id:
                                 print(
-                                    f"[Warning] FASTQ record '{record.id}' contains parent_read_id '{parent_id}' "
+                                    f"[Warning] FASTQ record '{read_id}' contains parent_read_id '{parent_id}' "
                                     f"(split read). FASTQ format does not contain signal coordinates (sp/ns tags); "
                                     f"for physical POD5 splitting, please use BAM or SAM format."
                                 )
-                        duplicates += _add_assignment(mapping, record.id, found_bc)
+                        duplicates += _add_assignment(mapping, read_id, intern(found_bc))
 
         except Exception as e:
             print(f"[Error] Failed to read FASTQ {file_path}: {e}")
             raise
 
     return mapping, duplicates
+
+
+def _parse_worker(args):
+    return parse_single_mapping_file(*args)
 
 
 def _detect_bc_from_path(input_path: str) -> Optional[str]:
@@ -199,15 +200,20 @@ def load_barcode_map_parallel(
 
     worker_args = [make_worker_args(f) for f in files]
 
-    assignments = {}
-    duplicates = 0
-
-    with Pool(processes=n_cores) as pool:
-        results = pool.starmap(parse_single_mapping_file, worker_args)
+    def combine(results):
+        assignments, duplicates = next(results)
         for records, file_duplicates in results:
             duplicates += file_duplicates
             for read_id, assignment in records.items():
                 duplicates += _add_assignment(assignments, read_id, assignment)
+        return assignments, duplicates
+
+    workers = min(n_cores, len(files))
+    if workers == 1:
+        assignments, duplicates = combine(starmap(parse_single_mapping_file, worker_args))
+    else:
+        with Pool(processes=workers) as pool:
+            assignments, duplicates = combine(pool.imap(_parse_worker, worker_args))
 
     if duplicates > 0:
         print(f"[Warning] Ignored {duplicates} duplicate mapping records.")

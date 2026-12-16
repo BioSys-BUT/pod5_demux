@@ -19,6 +19,30 @@ def _init_worker(bc_map, parent_map=None):
     _PARENT_MAP = parent_map or {}
 
 
+class _ReadBatch:
+    """Buffer consecutive reads for one writer, with a single buffer per worker."""
+
+    def __init__(self):
+        self.writer = None
+        self.reads = []
+        self.signal_bytes = 0
+
+    def add(self, writer, read):
+        if self.writer is not writer:
+            self.flush()
+            self.writer = writer
+        self.reads.append(read)
+        self.signal_bytes += read.signal.nbytes
+        if len(self.reads) >= 32 or self.signal_bytes >= 512 * 1024:
+            self.flush()
+
+    def flush(self):
+        if self.reads:
+            self.writer.add_reads(self.reads)
+            self.reads.clear()
+            self.signal_bytes = 0
+
+
 def split_one_pod5_by_barcode(
     pod5_file: str,
     output_dir: str,
@@ -43,93 +67,56 @@ def split_one_pod5_by_barcode(
     stats["parent_lengths"] = {}
     stats["subreads"] = Counter()
 
+    def writer_for(barcode):
+        if barcode not in writers:
+            if output_mode == "folder":
+                directory = Path(output_dir) / barcode
+                directory.mkdir(parents=True, exist_ok=True)
+                path = directory / f"{source_name}.pod5"
+            else:
+                path = Path(temp_dir) / f"{barcode}__{source_name}.pod5"
+            writers[barcode] = pod5.Writer(str(path))
+        return writers[barcode]
+
     try:
         with pod5.Reader(pod5_file) as reader:
+            batch = _ReadBatch()
             for read_record in reader:
                 stats["processed"] += 1
                 read_id = str(read_record.read_id)
-
-                # 1. CASE: SPLIT PARENT READ INTO SUBREADS
                 if split_reads and read_id in _PARENT_MAP:
-                    subreads = _PARENT_MAP[read_id]
-                    parent_signal = read_record.signal
-
-                    for sub in subreads:
+                    batch.flush()
+                    parent_read = None
+                    for sub in _PARENT_MAP[read_id]:
                         child_bc = sub["barcode"]
-                        child_id = sub["child_id"]
-
-                        # Filter by known barcode if provided
                         if known_bc and child_bc != known_bc:
                             continue
-
-                        sp = sub["sp"]
-                        ns = sub["ns"]
-                        ts = sub["ts"]
-
-                        start_sample = sp + ts
-                        end_sample = (sp + ns) if ns is not None else len(parent_signal)
-                        sliced_signal = parent_signal[start_sample:end_sample]
-
-                        # Open writer for the given barcode (if not already open)
-                        if child_bc not in writers:
-                            if output_mode == "folder":
-                                bc_dir = os.path.join(output_dir, child_bc)
-                                os.makedirs(bc_dir, exist_ok=True)
-                                out_path = os.path.join(bc_dir, f"{source_name}.pod5")
-                            else:
-                                out_path = os.path.join(temp_dir, f"{child_bc}__{source_name}.pod5")
-                            writers[child_bc] = pod5.Writer(out_path)
-
-                        # Create a new read record for the subread and write it with new uuid
-                        child_read = copy.copy(read_record.to_read())
-                        child_read.read_id = uuid.UUID(child_id)
-                        child_read.start_sample += start_sample
-                        child_read.signal = sliced_signal
-
-                        writers[child_bc].add_read(child_read)
+                        if parent_read is None:
+                            parent_read = read_record.to_read()
+                            stats["parent_lengths"][read_id] = len(parent_read.signal)
+                        start = sub["sp"] + sub["ts"]
+                        end = sub["sp"] + sub["ns"] if sub["ns"] is not None else None
+                        child_read = copy.copy(parent_read)
+                        child_read.read_id = uuid.UUID(sub["child_id"])
+                        child_read.start_sample += start
+                        child_read.signal = parent_read.signal[start:end]
+                        writer_for(child_bc).add_read(child_read)
                         stats["bc_counts"][child_bc] = stats["bc_counts"].get(child_bc, 0) + 1
                         stats["subreads"][child_bc] += 1
-                        stats["parent_lengths"][read_id] = len(parent_signal)
-
-                    if read_id not in stats["parent_lengths"]:
+                    if parent_read is None:
                         stats["unclassified"] += 1
+                    continue
 
-                # 2. CASE: READ IS IN MAPPING (NOT A PARENT READ)
-                elif read_id in mapping:
-                    bc_name = mapping[read_id]
-                    if known_bc and bc_name != known_bc:
-                        stats["unclassified"] += 1
-                        continue
-
-                    # Open a writer the first time a barcode is seen in this file
-                    if bc_name not in writers:
-                        if output_mode == "folder":
-                            bc_dir = os.path.join(output_dir, bc_name)
-                            os.makedirs(bc_dir, exist_ok=True)
-                            out_path = os.path.join(bc_dir, f"{source_name}.pod5")
-                        else:
-                            out_path = os.path.join(temp_dir, f"{bc_name}__{source_name}.pod5")
-                        writers[bc_name] = pod5.Writer(out_path)
-
-                    writers[bc_name].add_read(read_record.to_read())
-                    if bc_name == "unclassified":
-                        stats["unclassified"] += 1
-                    stats["bc_counts"][bc_name] = stats["bc_counts"].get(bc_name, 0) + 1
-
-                # 3. CASE: READ IS NOT IN MAPPING AND NOT A PARENT READ
-                else:
-                    if not known_bc:
-                        bc_name = "unclassified"
-                        if bc_name not in writers:
-                            if output_mode == "folder":
-                                bc_dir = os.path.join(output_dir, bc_name)
-                                os.makedirs(bc_dir, exist_ok=True)
-                                out_path = os.path.join(bc_dir, f"{source_name}.pod5")
-                            else:
-                                out_path = os.path.join(temp_dir, f"{bc_name}__{source_name}.pod5")
-                            writers[bc_name] = pod5.Writer(out_path)
-                        writers[bc_name].add_read(read_record.to_read())
+                barcode = mapping.get(read_id)
+                if known_bc and barcode != known_bc:
                     stats["unclassified"] += 1
+                    continue
+                batch.add(writer_for(barcode or "unclassified"), read_record.to_read())
+                if not barcode or barcode == "unclassified":
+                    stats["unclassified"] += 1
+                if barcode:
+                    stats["bc_counts"][barcode] = stats["bc_counts"].get(barcode, 0) + 1
+            batch.flush()
     finally:
         stats["n_files"] = len(writers)
         # Close all writers to avoid corrupted files
@@ -148,11 +135,13 @@ def merge_pod5_files(args: Tuple[list, str]):
     with TemporaryDirectory(dir=output_path.parent) as staging_dir:
         staged_path = Path(staging_dir) / output_path.name
         with pod5.Writer(str(staged_path)) as writer:
+            batch = _ReadBatch()
             for file in input_files:
                 try:
                     with pod5.Reader(file) as reader:
-                        for read_rec in reader.reads():
-                            writer.add_read(read_rec.to_read())
+                        for record in reader:
+                            batch.add(writer, record.to_read())
+                        batch.flush()
                 except Exception as e:
                     raise RuntimeError(f"Failed to merge POD5 file {file}: {e}") from e
         os.replace(staged_path, output_path)

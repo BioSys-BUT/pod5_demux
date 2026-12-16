@@ -128,6 +128,14 @@ class RegressionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Conflicting assignments for read read1"):
             self.load()
 
+    def test_fastq_rejects_invalid_quality_and_truncated_records(self):
+        source = self.root / "reads.fastq"
+        for quality in ("I ", "I", "I\x7f"):
+            with self.subTest(quality=quality):
+                source.write_text(f"@read1 barcode=barcode01\nAC\n+\n{quality}\n")
+                with self.assertRaises(ValueError):
+                    self.load()
+
     def test_subread_duplicates(self):
         header = "@HD\tVN:1.6\n"
         child = "child1\t4\t*\t0\t0\t*\t*\t0\t0\tAC\tII\tBC:Z:barcode01\tpi:Z:parent1\tsp:i:10\tns:i:20\n"

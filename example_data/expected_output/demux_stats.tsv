@@ -1,0 +1,2 @@
+target_barcode	split_reads	mapped_reads	duplicates_ignored	processed_reads	assigned_inputs	unclassified_written	skipped_inputs	mapped_parents	parents_found	parents_missing	mapped_subreads	subreads_missing_parent	written_subreads	written_unsplit_assigned	total_written	mapping_recovery_pct	input_assignment_pct	pod5_files
+	True	380	0	398	379	19	0	0	0	0	0	0	0	379	398	99.737	95.226	8

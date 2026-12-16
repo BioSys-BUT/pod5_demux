@@ -322,7 +322,7 @@ The example BAM run produces this `demux_stats.txt`. Paths and timings vary by r
  DEMULTIPLEXING SUMMARY
 **************************************************
 Input map:               example_data/map/reads.bam
-Input POD5:              example_data/pod5
+Input POD5:              example_data/pod5/
 Output directory:        example_data/test_output_bam
 Output mode:             folder
 CPU cores:               8
@@ -338,10 +338,10 @@ Total reads written:     398
 Mapping recovery:        99.7 %
 Input assignment:        95.2 %
 --------------------------------------------------
-Map loading time:        0.09 s
-Split time:              0.24 s
+Map loading time:        0.26 s
+Split time:              0.76 s
 Merge time:              0.00 s
-Total processing time:   0.34 s
+Total processing time:   1.03 s
 --------------------------------------------------
 Reads per barcode:
  barcode01:       127 (out of 127 from map -> 100.0 %)
@@ -373,7 +373,9 @@ example_data/
 │       ├── barcode02/
 │       └── barcode03/
 └── expected_output/
-    └── demux_stats.txt
+    ├── demux_stats.txt
+    ├── demux_stats.tsv
+    └── barcode_stats.tsv
 ```
 
 ### Running the example
@@ -398,7 +400,14 @@ pod5_demux \
   -o example_data/test_output_fastq
 ```
 
-After running, compare the read counts in the output `demux_stats.txt` with `example_data/expected_output/demux_stats.txt` to verify the result.
+All three examples produce the same two TSV tables. Compare them with the reference reports from the BAM run. The text summary uses a relative output path here. Paths and timings vary between runs.
+
+```bash
+diff -u example_data/expected_output/demux_stats.tsv example_data/test_output_bam/demux_stats.tsv
+diff -u example_data/expected_output/barcode_stats.tsv example_data/test_output_bam/barcode_stats.tsv
+```
+
+Expect eight POD5 files with 398 reads in total. Each of `barcode01`, `barcode02`, `barcode03` and `unclassified` contains `run1.pod5` and `run2.pod5`. The reference directory stores only the reports so that recursive input searches avoid duplicate POD5 files. These maps contain no split reads, so the two optional subread tables are absent.
 
 ---
 

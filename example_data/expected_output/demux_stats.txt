@@ -2,7 +2,7 @@
  DEMULTIPLEXING SUMMARY
 **************************************************
 Input map:               example_data/map/reads.bam
-Input POD5:              example_data/pod5
+Input POD5:              example_data/pod5/
 Output directory:        example_data/test_output_bam
 Output mode:             folder
 CPU cores:               8
@@ -18,10 +18,10 @@ Total reads written:     398
 Mapping recovery:        99.7 %
 Input assignment:        95.2 %
 --------------------------------------------------
-Map loading time:        0.09 s
-Split time:              0.24 s
+Map loading time:        0.26 s
+Split time:              0.76 s
 Merge time:              0.00 s
-Total processing time:   0.34 s
+Total processing time:   1.03 s
 --------------------------------------------------
 Reads per barcode:
  barcode01:       127 (out of 127 from map -> 100.0 %)

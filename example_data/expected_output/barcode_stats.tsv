@@ -1,0 +1,4 @@
+barcode	mapped_reads	written_reads	mapped_subreads	written_subreads	subreads_missing_parent	recovery_pct
+barcode01	127	127	0	0	0	100.0
+barcode02	127	126	0	0	0	99.213
+barcode03	126	126	0	0	0	100.0

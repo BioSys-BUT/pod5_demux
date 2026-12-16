@@ -65,6 +65,8 @@ def parse_single_mapping_file(
             with pysam.AlignmentFile(file_path, mode, check_sq=False) as samfile:
                 for read in samfile.fetch(until_eof=True):
                     read_id = read.query_name
+                    if not read_id or read_id == "*":
+                        continue  # An unnamed read cannot be matched to a POD5 record.
                     found_bc = None
                     tag_present = False
 

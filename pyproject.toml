@@ -12,7 +12,7 @@ authors = [
 readme = "README.md"
 requires-python = ">=3.9"
 dependencies = [
-    "pod5",
+    "pod5>=0.3.15",
     "biopython",
     "pysam",
     "typer"

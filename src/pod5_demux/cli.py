@@ -70,7 +70,7 @@ def run_demultiplexing(
                 raise typer.Exit(code=1)
 
     print("*" * 50)
-    print(" POD5 DEMULTIPLEXER - TESTING")
+    print(" POD5 DEMULTIPLEXER")
     print("*" * 50)
     print(f"Input map:      {input_seq}")
     print(f"Input POD5:     {input_pod5}")

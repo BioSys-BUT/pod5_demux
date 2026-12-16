@@ -8,7 +8,7 @@ from typer.testing import CliRunner
 
 from pod5_demux.cli import app
 from pod5_demux.utils import find_mapping_files, iter_input_files
-from pod5_demux.mapping import load_barcode_map_parallel
+from pod5_demux.mapping import load_barcode_map_parallel, parse_single_mapping_file
 from pod5_demux.pod5_core import merge_pod5_files
 from pod5_demux.stats import write_tables
 
@@ -21,6 +21,21 @@ class RegressionTests(unittest.TestCase):
 
     def load(self):
         return load_barcode_map_parallel(str(self.root), None, 2)
+
+    def test_skip_missing_read_names(self):
+        from pysam import AlignedSegment
+
+        reads = []
+        for name in (None, "*", "read1"):
+            read = AlignedSegment()
+            if name is not None:
+                read.query_name = name
+            read.set_tag("BC", "barcode01")
+            reads.append(read)
+        with patch("pod5_demux.mapping.pysam.AlignmentFile") as file:
+            file.return_value.__enter__.return_value.fetch.return_value = reads
+            result = parse_single_mapping_file("reads.bam", "bam", None, None)
+        self.assertEqual(result, ({"read1": "barcode01"}, 0))
 
     def test_shared_directory_arguments(self):
         runner = CliRunner()

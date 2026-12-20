@@ -13,10 +13,17 @@ import pod5
 _BC_MAP: dict = {}
 _PARENT_MAP: dict = {}
 
-def _init_worker(bc_map, parent_map=None):
-    global _BC_MAP, _PARENT_MAP
+_TRACKED_IDS: set = set()
+
+
+def _init_worker(bc_map, parent_map=None, split_reads=True):
+    global _BC_MAP, _PARENT_MAP, _TRACKED_IDS
     _BC_MAP = bc_map
     _PARENT_MAP = parent_map or {}
+    _TRACKED_IDS = set()
+    if not split_reads:
+        _TRACKED_IDS.update(_PARENT_MAP)
+        _TRACKED_IDS.update(c["child_id"] for group in _PARENT_MAP.values() for c in group)
 
 
 class _ReadBatch:
@@ -66,6 +73,7 @@ def split_one_pod5_by_barcode(
     stats = {"processed": 0, "unclassified": 0, "bc_counts": {}, "n_files": 0}
     stats["parent_lengths"] = {}
     stats["subreads"] = Counter()
+    stats["matched_ids"] = set()
 
     def writer_for(barcode):
         if barcode not in writers:
@@ -84,6 +92,8 @@ def split_one_pod5_by_barcode(
             for read_record in reader:
                 stats["processed"] += 1
                 read_id = str(read_record.read_id)
+                if not split_reads and read_id in _TRACKED_IDS:
+                    stats["matched_ids"].add(read_id)
                 if split_reads and read_id in _PARENT_MAP:
                     batch.flush()
                     parent_read = None
@@ -94,7 +104,7 @@ def split_one_pod5_by_barcode(
                         if parent_read is None:
                             parent_read = read_record.to_read()
                             stats["parent_lengths"][read_id] = len(parent_read.signal)
-                        start = sub["sp"] + sub["ts"]
+                        start = sub["sp"]
                         end = sub["sp"] + sub["ns"] if sub["ns"] is not None else None
                         child_read = copy.copy(parent_read)
                         child_read.read_id = uuid.UUID(sub["child_id"])

@@ -153,7 +153,11 @@ The `--bc` parameter also acts as an **output filter**: when specified, only rea
 
 The tool checks read IDs within each mapping file and across files before writing output. Identical assignments count once. The report lists the number of duplicate records ignored. Conflicting barcodes, parent IDs or signal coordinates stop the run with a nonzero exit code and a message showing the read ID and both assignments.
 
-By default, the tool uses the BAM/SAM `pi` tag to find a parent signal. It writes each mapped child under its own ID, starting at sample `sp + ts` and ending just before `sp + ns` relative to the parent. Missing `sp` and `ts` default to zero. Missing `ns` extends the slice to the end of the parent. Other metadata is inherited from the parent. Use `--no-split-reads` to match read IDs directly. FASTQ supports direct matching only.
+By default, the tool uses the BAM/SAM `pi` tag to find a parent signal. It writes each mapped child under its own ID, starting at sample `sp` and ending just before `sp + ns` relative to the parent. This preserves any leading adapter signal within the interval. The basecaller trim tag `ts` is ignored. Missing `sp` defaults to zero. Missing `ns` extends the slice to the end of the parent. Other metadata is inherited from the parent.
+
+With `--no-split-reads`, the tool matches IDs directly. The console and `demux_stats.txt` count unique mapped children without a direct POD5 match, grouped by whether the parent is present or missing. Counts respect `--bc`. Only children with a parent present could potentially be recovered by splitting with a suitable BAM/SAM map. These counts describe child IDs, not the net change in output records.
+
+FASTQ always uses direct ID matching. If mapped reads have a `parent_read_id` different from their own ID, one warning reports the number of unique children across the entire map. FASTQ lacks the signal coordinates needed for splitting.
 
 The processed count refers to input POD5 records. Per-barcode counts include individual output children. A missing parent signal prevents recovery of its children.
 
@@ -252,7 +256,7 @@ All reports are written at the top level of the output directory. Counts of file
 | Output | When created | Contents |
 |---|---|---|
 | POD5 files | For groups with output reads | Raw signal and metadata grouped by barcode as described in [Output Modes](#output-modes). With `--bc`, only matching reads are written. |
-| `demux_stats.txt` | Every successful run | Input and output paths, explicitly selected format, mode, worker count, optional barcode filter, counts, percentages and elapsed times in seconds. The subread section appears only for selected subreads. Filtered runs report written and skipped counts. |
+| `demux_stats.txt` | Every successful run | Input and output paths, explicitly selected format, mode, worker count, optional barcode filter, counts, percentages and elapsed times in seconds. With splitting disabled, the summary reports unmatched children by parent availability. Filtered runs report written and skipped counts. |
 | `demux_stats.tsv` | Every successful run | One row for the run, including input, mapping and output counts. |
 | `barcode_stats.tsv` | Every successful run | One row per selected barcode, including barcodes with zero output. |
 | `subread_validation.tsv` | Splitting enabled and at least one selected subread in the map | One row per selected child, including children whose parent signal is absent. |
@@ -308,10 +312,10 @@ The validation table adds the following fields. All coordinates are zero-based o
 | Column | Meaning |
 |---|---|
 | `parent_samples` | Length of the parent signal. |
-| `start_sample` | Requested inclusive start, `sp + ts`. Add the parent’s POD5 start sample to obtain the child’s absolute start. |
+| `start_sample` | Requested inclusive start, `sp`. Add the parent’s POD5 start sample to obtain the child’s absolute start. |
 | `end_sample` | Requested exclusive end, `sp + ns`, or the parent length when `ns` is absent. |
 | `signal_samples` | Calculated slice length using Python indexing rules, including clipping at the signal boundaries. |
-| `status` | `valid` if `sp` and `ts` are nonnegative and `start_sample < end_sample <= parent_samples`. Otherwise `invalid_coordinates` for an available parent, or `missing_parent` for an absent one. |
+| `status` | `valid` if `0 <= start_sample < end_sample <= parent_samples`. Otherwise `invalid_coordinates` for an available parent, or `missing_parent` for an absent one. |
 
 Validation reports coordinate problems after slicing. It does not reject the slice or verify the stored signal independently.
 

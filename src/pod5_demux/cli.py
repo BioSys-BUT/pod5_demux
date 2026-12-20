@@ -92,7 +92,8 @@ def run_demultiplexing(
         raise typer.Exit(code=1)
 
     map_stats = Counter(bc_map.values())
-    map_stats.update(child["barcode"] for children in parent_map.values() for child in children)
+    if split_reads:
+        map_stats.update(child["barcode"] for children in parent_map.values() for child in children)
     if not map_stats:
         print("!!! Process terminated: No barcodes found in mapping files.")
         raise typer.Exit(code=1)
@@ -149,7 +150,7 @@ def run_demultiplexing(
         split_reads=split_reads,
     )
 
-    with Pool(n_cores, initializer=_init_worker, initargs=(bc_map, parent_map)) as p:
+    with Pool(n_cores, initializer=_init_worker, initargs=(bc_map, parent_map, split_reads)) as p:
         results = p.map(worker_pod5, pod5_files)
 
     total_reads = sum(r["processed"] for r in results)
@@ -216,6 +217,21 @@ def run_demultiplexing(
         f"Subreads written:        {summary['written_subreads']}\n"
         f"Subreads missing parent: {summary['subreads_missing_parent']}\n"
     )
+    if not split_reads:
+        matched = set().union(*(r["matched_ids"] for r in results))
+        available = missing = 0
+        for parent_id, children in parent_map.items():
+            unmatched = sum(c["child_id"] not in matched for c in children
+                            if not known_bc or c["barcode"] == known_bc)
+            if parent_id in matched:
+                available += unmatched
+            else:
+                missing += unmatched
+        split_summary = (
+            "Direct ID matching only (--no-split-reads)\n"
+            f"Unmatched subreads with parent present: {available}\n"
+            f"Unmatched subreads with parent missing: {missing}\n"
+        )
     with open(os.path.join(output_dir, "demux_stats.txt"), "w") as stats_file:
         stats_file.write("*" * 50 + "\n")
         stats_file.write(" DEMULTIPLEXING SUMMARY\n")
@@ -253,7 +269,7 @@ def run_demultiplexing(
             stats_file.write(f"Unique barcodes in map:  {len(map_stats)}\n")
 
         stats_file.write(f"Files created:           {files_created}\n")
-        if summary["mapped_subreads"]:
+        if not split_reads or summary["mapped_subreads"]:
             stats_file.write(split_summary)
             stats_file.write(f"Unsplit assigned reads:  {summary['written_unsplit_assigned']}\n")
         stats_file.write(f"Total reads written:     {summary['total_written']}\n")
@@ -285,7 +301,7 @@ def run_demultiplexing(
 
         stats_file.write("=" * 50 + "\n")
 
-    if summary["mapped_subreads"]:
+    if not split_reads or summary["mapped_subreads"]:
         print(split_summary, end="")
     print(f"Processing complete. Total reads written: {summary['total_written']}")
 

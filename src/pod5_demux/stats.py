@@ -29,16 +29,15 @@ def _open_table(stack, path, columns):
 
 def _validate_slice(child, parent_length):
     sp = child["sp"]
-    ts = child["ts"]
     ns = child["ns"]
-    start = sp + ts
+    start = sp
     end = sp + ns if ns is not None else parent_length
     if parent_length is None:
         return start, end, None, "missing_parent"
     # Match the clipping and negative-index semantics of the signal slice.
     actual_start, actual_end, _ = slice(start, end).indices(parent_length)
     length = max(0, actual_end - actual_start)
-    valid = sp >= 0 and ts >= 0 and start < end <= parent_length
+    valid = 0 <= start < end <= parent_length
     return start, end, length, "valid" if valid else "invalid_coordinates"
 
 

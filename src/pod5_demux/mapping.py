@@ -18,7 +18,6 @@ class Subread(NamedTuple):
     parent_id: str
     sp: int
     ns: Optional[int]
-    ts: int
 
 
 Assignment = Union[str, Subread]
@@ -40,7 +39,6 @@ def parse_single_mapping_file(
     file_type: str,
     path_bc: Optional[str],
     known_bc: Optional[str],
-    split_reads: bool = True,
 ) -> Tuple[Dict[str, Assignment], int]:
     """
     Parses a single sequence mapping file (BAM, SAM, or FASTQ) and extracts
@@ -88,19 +86,11 @@ def parse_single_mapping_file(
                         found_bc = known_bc
 
                     if found_bc:
-                        pi_tag = None
-                        if split_reads:
-                            try:
-                                pi_val = str(read.get_tag("pi"))
-                                if pi_val and pi_val != read_id:
-                                    pi_tag = pi_val
-                            except KeyError:
-                                pi_tag = None
-                        if pi_tag:
-                            sp = read.get_tag("sp") if read.has_tag("sp") else 0
-                            ns = read.get_tag("ns") if read.has_tag("ns") else None
-                            ts = read.get_tag("ts") if read.has_tag("ts") else 0
-                            assignment = Subread(found_bc, pi_tag, int(sp), int(ns) if ns is not None else None, int(ts))
+                        parent = str(read.get_tag("pi")) if read.has_tag("pi") else None
+                        if parent and parent != read_id:
+                            sp = int(read.get_tag("sp")) if read.has_tag("sp") else 0
+                            ns = int(read.get_tag("ns")) if read.has_tag("ns") else None
+                            assignment = Subread(found_bc, parent, sp, ns)
                         else:
                             assignment = found_bc
                         duplicates += _add_assignment(mapping, read_id, assignment)
@@ -133,15 +123,10 @@ def parse_single_mapping_file(
 
                     if found_bc:
                         m_parent = re.search(r"parent_read_id=([^\s]+)", record.description)
-                        if m_parent:
-                            parent_id = m_parent.group(1)
-                            if parent_id != record.id:
-                                print(
-                                    f"[Warning] FASTQ record '{record.id}' contains parent_read_id '{parent_id}' "
-                                    f"(split read). FASTQ format does not contain signal coordinates (sp/ns tags); "
-                                    f"for physical POD5 splitting, please use BAM or SAM format."
-                                )
-                        duplicates += _add_assignment(mapping, record.id, found_bc)
+                        assignment = found_bc
+                        if m_parent and m_parent.group(1) != record.id:
+                            assignment = Subread(assignment, m_parent.group(1), 0, None)
+                        duplicates += _add_assignment(mapping, record.id, assignment)
 
         except Exception as e:
             print(f"[Error] Failed to read FASTQ {file_path}: {e}")
@@ -197,7 +182,7 @@ def load_barcode_map_parallel(
         path_bc = _detect_bc_from_path(file_path)
         if not path_bc:
             path_bc = _detect_bc_from_path(str(Path(file_path).parent))
-        return (file_path, input_format, path_bc, known_bc, split_reads)
+        return (file_path, input_format, path_bc, known_bc)
 
     worker_args = [make_worker_args(f) for f in files]
 
@@ -217,16 +202,26 @@ def load_barcode_map_parallel(
     # Group children only after checking their IDs across all input files.
     parent_map = {}
     child_ids = []
+    fastq_children = 0
     for read_id, assignment in assignments.items():
         if isinstance(assignment, Subread):
-            child_ids.append(read_id)
+            if input_format == "fastq":
+                fastq_children += 1
+            if not split_reads or input_format == "fastq":
+                assignments[read_id] = assignment.barcode
+                if split_reads:
+                    continue
+            else:
+                child_ids.append(read_id)
             parent_map.setdefault(assignment.parent_id, []).append({
                 "child_id": read_id,
                 "barcode": assignment.barcode,
                 "sp": assignment.sp,
                 "ns": assignment.ns,
-                "ts": assignment.ts,
             })
     for read_id in child_ids:
         del assignments[read_id]
+    if fastq_children:
+        print(f"[Warning] FASTQ map contains {fastq_children} unique split reads with parent_read_id. "
+              "Only direct ID matching is possible. Use BAM or SAM for signal coordinates (sp/ns).")
     return assignments, parent_map, duplicates

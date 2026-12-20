@@ -85,8 +85,8 @@ class RegressionTests(unittest.TestCase):
         self.assertIn(str(previous / "run.pod5"), list(iter_input_files(str(previous))))
 
     def test_missing_parent_shared_by_two_barcodes(self):
-        parents = {"p": [{"child_id": "a", "barcode": "barcode01", "sp": 0, "ts": 0, "ns": 10},
-                         {"child_id": "b", "barcode": "barcode02", "sp": 10, "ts": 0, "ns": 10}]}
+        parents = {"p": [{"child_id": "a", "barcode": "barcode01", "sp": 0, "ns": 10},
+                         {"child_id": "b", "barcode": "barcode02", "sp": 10, "ns": 10}]}
         mapped = {"barcode01": 1, "barcode02": 1}
         for target, expected in [(None, ["a", "b"]), ("barcode02", ["b"])]:
             with self.subTest(target=target):
@@ -116,7 +116,7 @@ class RegressionTests(unittest.TestCase):
                 self.assertNotIn("NA", [value for key, value in row.items() if key not in fields])
 
     def test_optional_reports(self):
-        parents = {"p": [{"child_id": "a", "barcode": "barcode01", "sp": 2, "ts": 1, "ns": 8}]}
+        parents = {"p": [{"child_id": "a", "barcode": "barcode01", "sp": 2, "ns": 8}]}
         mapped = {"barcode01": 1, "barcode02": 1}
         for enabled, target, groups in [(False, None, parents), (True, "barcode02", parents), (True, None, {})]:
             write_tables(self.root, [], groups, mapped, {}, target, 0, 0, enabled)
@@ -128,7 +128,61 @@ class RegressionTests(unittest.TestCase):
         with (self.root / "subread_validation.tsv").open() as stream:
             row, = csv.DictReader(stream, delimiter="\t")
             self.assertEqual((row["start_sample"], row["end_sample"], row["signal_samples"], row["status"]),
-                             ("3", "10", "7", "valid"))
+                             ("2", "10", "8", "valid"))
+
+    def test_fastq_warns_once_across_files(self):
+        record = "@a barcode=barcode01 parent_read_id=p\nAC\n+\nII\n"
+        (self.root / "a.fq").write_text(record * 2)
+        (self.root / "b.fq").write_text(record.replace("@a", "@b") + record.replace("@a", "@p"))
+        with patch("builtins.print") as log:
+            direct, parents, ignored = self.load()
+        self.assertEqual((set(direct), parents, ignored), ({"a", "b", "p"}, {}, 1))
+        warnings = [str(c) for c in log.call_args_list if "FASTQ map" in str(c)]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("2 unique split reads", warnings[0])
+
+    def test_adapter_and_disabled_splitting(self):
+        import pod5
+        from uuid import uuid4
+
+        source = Path(__file__).resolve().parents[1] / "example_data/pod5/run1.pod5"
+        with pod5.Reader(source) as reader:
+            records = reader.reads()
+            parent = next(records).to_read()
+            direct = next(records).read_id
+        child = uuid4()
+        sam = self.root / "reads.sam"
+
+        def line(rid, pid, bc="barcode01"):
+            return (f"{rid}\t4\t*\t0\t0\t*\t*\t0\t0\tAC\tII\tBC:Z:{bc}\tpi:Z:{pid}"
+                    "\tsp:i:2\tts:i:3\tns:i:8\n")
+
+        sam.write_text("@HD\tVN:1.6\n" + line(child, parent.read_id) * 2)
+        args = ["-s", str(sam), "-p", str(source), "-t", "1", "--bc", "barcode01"]
+        out = self.root / "split"
+        result = CliRunner().invoke(app, args + ["-o", str(out)])
+        self.assertEqual(result.exit_code, 0, result.output)
+        with pod5.Reader(out / "barcode01/run1.pod5") as reader:
+            read, = reader.reads()
+            self.assertEqual(read.read_id, child)
+            self.assertEqual(read.start_sample, parent.start_sample + 2)
+            self.assertEqual(read.signal.tolist(), parent.signal[2:10].tolist())
+        with (out / "subread_validation.tsv").open() as f:
+            row, = csv.DictReader(f, delimiter="\t")
+        self.assertEqual((row["start_sample"], row["signal_samples"]), ("2", "8"))
+
+        with sam.open("a") as f:
+            f.write(line(direct, parent.read_id) + line(uuid4(), uuid4()))
+            f.write(line(uuid4(), parent.read_id, "barcode02"))
+        out = self.root / "direct"
+        result = CliRunner().invoke(app, args + ["-o", str(out), "--no-split-reads"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        for text in (result.output, (out / "demux_stats.txt").read_text()):
+            self.assertIn("Unmatched subreads with parent present: 1\n", text)
+            self.assertIn("Unmatched subreads with parent missing: 1\n", text)
+        self.assertFalse((out / "subread_validation.tsv").exists())
+        with pod5.Reader(out / "barcode01/run1.pod5") as reader:
+            self.assertEqual(reader.read_ids, [str(direct)])
 
     def test_fastq_duplicates(self):
         record = "@read1 barcode=barcode01\nAC\n+\nII\n"

@@ -13,10 +13,17 @@ import pod5
 _BC_MAP: dict = {}
 _PARENT_MAP: dict = {}
 
-def _init_worker(bc_map, parent_map=None):
-    global _BC_MAP, _PARENT_MAP
+_TRACKED_IDS: set = set()
+
+
+def _init_worker(bc_map, parent_map=None, split_reads=True):
+    global _BC_MAP, _PARENT_MAP, _TRACKED_IDS
     _BC_MAP = bc_map
     _PARENT_MAP = parent_map or {}
+    _TRACKED_IDS = set()
+    if not split_reads:
+        _TRACKED_IDS.update(_PARENT_MAP)
+        _TRACKED_IDS.update(c["child_id"] for group in _PARENT_MAP.values() for c in group)
 
 
 def split_one_pod5_by_barcode(
@@ -42,12 +49,15 @@ def split_one_pod5_by_barcode(
     stats = {"processed": 0, "unclassified": 0, "bc_counts": {}, "n_files": 0}
     stats["parent_lengths"] = {}
     stats["subreads"] = Counter()
+    stats["matched_ids"] = set()
 
     try:
         with pod5.Reader(pod5_file) as reader:
             for read_record in reader:
                 stats["processed"] += 1
                 read_id = str(read_record.read_id)
+                if not split_reads and read_id in _TRACKED_IDS:
+                    stats["matched_ids"].add(read_id)
 
                 # 1. CASE: SPLIT PARENT READ INTO SUBREADS
                 if split_reads and read_id in _PARENT_MAP:
@@ -64,9 +74,8 @@ def split_one_pod5_by_barcode(
 
                         sp = sub["sp"]
                         ns = sub["ns"]
-                        ts = sub["ts"]
 
-                        start_sample = sp + ts
+                        start_sample = sp
                         end_sample = (sp + ns) if ns is not None else len(parent_signal)
                         sliced_signal = parent_signal[start_sample:end_sample]
 
